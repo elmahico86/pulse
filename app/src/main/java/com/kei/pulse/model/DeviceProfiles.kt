@@ -44,6 +44,16 @@ object DeviceProfiles {
         appliesOdinPowerTuning = true,
     )
 
+    /** AYN Odin 2 — Snapdragon 8 Gen 2 (`SM8550` / `SM8550-AB` / `kalama`), Adreno 740, 60 Hz panel (30/50/60). */
+    val ODIN2 = DeviceProfile(
+        name = "AYN Odin 2 (SD 8 Gen 2)",
+        fanReleaseMode = FanController.SMART,
+        primeIsVendorFloored = false,
+        honorsGameModeFpsCap = false,
+        fpsTargetOptions = listOf(30, 50, 60),
+        appliesOdinPowerTuning = true,
+    )
+
     /** AYN Thor + Retroid Pocket 6 — SD 8 Gen 2 (`QCS8550`), Adreno 740, panels do 90 Hz via refresh. */
     val SD8GEN2 = DeviceProfile(
         name = "SD 8 Gen 2 (AYN Thor / Retroid Pocket 6)",
@@ -67,6 +77,7 @@ object DeviceProfiles {
     /** Resolve by `ro.soc.model` (the gating key everywhere in PULSE); null/unknown ⇒ [UNKNOWN]. */
     fun forSoc(socModel: String?): DeviceProfile = when (socModel?.trim()?.uppercase()) {
         "CQ8725S" -> ODIN3
+        "SM8550", "SM8550-AB", "KALAMA" -> ODIN2
         "QCS8550" -> SD8GEN2
         else -> UNKNOWN
     }

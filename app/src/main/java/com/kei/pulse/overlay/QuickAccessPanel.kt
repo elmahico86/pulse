@@ -68,7 +68,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.StateFlow
 
-private val FPS_OPTIONS = listOf(30, 60, 120)
 private const val FLASH_MS = 1800L // how long an applied-feedback confirmation stays in the footer
 
 /**
@@ -159,9 +158,10 @@ private fun QuickAccessPanel(
     }
     // The live control list for the active tab. Rebuilt each recomposition off the current settings/perApp, so
     // selections + visibility (e.g. AutoTDP sub-controls) are always current.
+    val context = androidx.compose.ui.platform.LocalContext.current
     val items: List<NavItem> = when (tab) {
         QuickAccessTab.PERFORMANCE ->
-            performanceItems(stats, settings, perApp, sliderLocal, pendingScope, { pendingScope = it }, showFlash, dispatch)
+            performanceItems(context, stats, settings, perApp, sliderLocal, pendingScope, { pendingScope = it }, showFlash, dispatch)
         QuickAccessTab.FAN -> fanItems(settings, dispatch)
         QuickAccessTab.RGB -> lightingItems(settings, dispatch)
         QuickAccessTab.OVERLAY -> overlayItems(settings, dispatch)
@@ -266,6 +266,7 @@ private fun QuickAccessPanel(
 // ---- Per-tab control lists (pure builders; each NavItem carries its render + controller actions) ----
 
 private fun performanceItems(
+    context: android.content.Context,
     stats: OverlayStats,
     settings: AppSettings,
     perApp: PerAppConfig?,
@@ -357,9 +358,12 @@ private fun performanceItems(
         }
     }
     if (autoOn) {
+        val fpsOptions = com.kei.pulse.data.DisplayController.getSupportedFpsTargets(context)
         val fps = if (perGame) QuickAccessPerApp.effectiveFps(perApp, settings.autoTdpFpsTarget) else settings.autoTdpFpsTarget
-        items += chipNavItem("Frame target", FPS_OPTIONS.map { it.toString() }, FPS_OPTIONS.indexOf(fps)) { i ->
-            onAction(QuickAccessAction.SetFpsTarget(FPS_OPTIONS[i]))
+        val snapped = com.kei.pulse.model.PerAppConfig.snapFpsTarget(fps, fpsOptions)
+        val selectedIdx = fpsOptions.indexOf(snapped).coerceAtLeast(0)
+        items += chipNavItem("Frame target", fpsOptions.map { it.toString() }, selectedIdx) { i ->
+            onAction(QuickAccessAction.SetFpsTarget(fpsOptions[i]))
         }
         val bias = if (perGame) QuickAccessPerApp.effectiveBias(perApp, settings.autoTdpBias) else settings.autoTdpBias
         items += chipNavItem("Bias", AutoTdpBias.entries.map { biasLabel(it) }, AutoTdpBias.entries.indexOf(bias)) { i ->

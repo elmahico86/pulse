@@ -482,7 +482,8 @@ private fun leftText(minutes: Int?): String {
 
 /** Power readout: "3.4" (system draw on battery) or "⚡18.5" (charge rate while plugged in); "—" when unknown. */
 private fun powerValue(stats: OverlayStats): String {
-    val v = stats.powerDrawW?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: return "—"
+    val draw = stats.realWattage ?: stats.powerDrawW
+    val v = draw?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: return "—"
     return if (stats.powerIsCharging) "⚡$v" else v
 }
 

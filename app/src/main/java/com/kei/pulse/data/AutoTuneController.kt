@@ -49,8 +49,46 @@ class AutoTuneController(
     /** The per-SoC power model this session learns into (loaded/persisted by the service). */
     var powerModel = PowerModel()
 
-    /** Frame-rate target (fps) to regulate to; `0` = Max (uncapped). Set by the service per session. */
+    /** Frame-rate target (fps) configured by the user / per-app binding; `0` = Max (uncapped). */
     var targetFps: Int = 0
+        set(value) {
+            field = value
+            resetSessionState()
+        }
+
+    /**
+     * Active internal effective FPS target (reflects [targetFps] or locked volatile cap of 30/50 FPS).
+     */
+    var effectiveFpsTarget: Int = 0
+        private set
+
+    /** True when an in-engine volatile cap (30 FPS or 50 FPS PAL) is detected and locked. */
+    var engineCapDetected: Boolean = false
+        private set
+
+    val isEngineCapDetected: Boolean get() = engineCapDetected
+
+    val effectiveTargetFps: Int get() = if (engineCapDetected) effectiveFpsTarget else targetFps
+
+    private var cap50Ticks = 0
+    private var cap30Ticks = 0
+    private var positiveStepAttempted = false
+    private var hadReachedTarget = false
+    private var dropStreak = 0
+
+    /**
+     * Resets the volatile in-session cap-detection state.
+     * Called on app switch (ForegroundAppMonitorService) to ensure the volatile state is never persisted.
+     */
+    fun resetSessionState() {
+        engineCapDetected = false
+        effectiveFpsTarget = targetFps
+        cap50Ticks = 0
+        cap30Ticks = 0
+        positiveStepAttempted = false
+        hadReachedTarget = false
+        dropStreak = 0
+    }
 
     /** Opt-in: offline the prime cores when they aren't the limiter (set by the service per session). */
     var aggressivePark: Boolean = false
@@ -172,6 +210,7 @@ class AutoTuneController(
         else (powerModel.splitSamples * 100 / PowerModel.MIN_SPLIT_SAMPLES).coerceIn(0, 99)
 
     fun reset() {
+        resetSessionState()
         capPercent.clear()
         fpsEma = 0f
         jankEma = 0f
@@ -284,6 +323,56 @@ class AutoTuneController(
         // the session so a mid-game stutter can't re-trigger the caution and block re-parking.
         if (steadyCount >= PARK_SETTLE_TICKS) sessionSettled = true
         fpsEma = if (fpsEma <= 0f) fps else fpsEma * (1f - FPS_ALPHA) + fps * FPS_ALPHA
+
+        // Fast Uncap: Instant uncap if framerate exceeds threshold (PAL->NTSC > 51.5, 30->60 > 31.5)
+        if (engineCapDetected) {
+            if (effectiveFpsTarget == 50 && fps > 51.5f) {
+                engineCapDetected = false
+                effectiveFpsTarget = targetFps
+                cap50Ticks = 0
+                cap30Ticks = 0
+                positiveStepAttempted = false
+                hadReachedTarget = true
+                dropStreak = 0
+            } else if (effectiveFpsTarget == 30 && fps > 31.5f) {
+                engineCapDetected = false
+                effectiveFpsTarget = targetFps
+                cap50Ticks = 0
+                cap30Ticks = 0
+                positiveStepAttempted = false
+                hadReachedTarget = true
+                dropStreak = 0
+            }
+        }
+
+        // Engine Cap Lock: Detect when game is stably capped at 50 FPS (PAL) or 30 FPS for > 2s without gaining frames after a positive clock step
+        if (!engineCapDetected && targetFps > 0) {
+            if (targetFps >= 60 && fps in 49.6f..50.4f) {
+                cap50Ticks++
+                cap30Ticks = 0
+                if (cap50Ticks >= CAP_LOCK_MIN_TICKS && positiveStepAttempted) {
+                    engineCapDetected = true
+                    effectiveFpsTarget = 50
+                    cap50Ticks = 0
+                    dropStreak = 0
+                    hadReachedTarget = true
+                }
+            } else if (targetFps >= 40 && fps in 29.5f..30.4f) {
+                cap30Ticks++
+                cap50Ticks = 0
+                if (cap30Ticks >= CAP_LOCK_MIN_TICKS && positiveStepAttempted) {
+                    engineCapDetected = true
+                    effectiveFpsTarget = 30
+                    cap30Ticks = 0
+                    dropStreak = 0
+                    hadReachedTarget = true
+                }
+            } else {
+                cap50Ticks = 0
+                cap30Ticks = 0
+            }
+        }
+
         jankEma = jankEma * (1f - JANK_ALPHA) + (jankFrames ?: 0).toFloat() * JANK_ALPHA
         cpuPeakPct = cpuPeakPercent ?: -1
         cpuCorePeakPct = cpuCorePeakPercent ?: -1
@@ -330,6 +419,9 @@ class AutoTuneController(
         }
         val steady = steadyCount >= STEADY_TICKS
         val action = decide(policies, fpsEma, jankEma, cpuTempC, gpuTempC, steady)
+        if (action == Action.RAISE) {
+            positiveStepAttempted = true
+        }
         wBeforeTrim = if (action == Action.TRIM) drawW else null
         if (action != Action.HOLD) writeCaps(policies, caps)
         handlePrimeParking(policies, fpsEma, jankEma, cpuTempC, gpuTempC, steady, action)
@@ -359,6 +451,11 @@ class AutoTuneController(
         lastTrimPolicy = null
         wBeforeTrim = null
         bottleneck = Bottleneck.NONE
+        hadReachedTarget = false
+        dropStreak = 0
+        cap50Ticks = 0
+        cap30Ticks = 0
+        positiveStepAttempted = false
         if (primeParked) {
             setCoresOnline(primeCores(policies), true)
             primeParked = false
@@ -395,10 +492,11 @@ class AutoTuneController(
         val cores = primeCores(policies)
         if (cores.isEmpty()) return
         val thermal = (cpuTempC ?: 0) >= THERMAL_C || (gpuTempC ?: 0) >= THERMAL_C
-        val holding = fps >= targetFps * TARGET_HYST_LO // at/above target (works under a frame cap)
+        val deadband = if (effectiveTargetFps <= 30) 1.0f else 1.2f
+        val holding = effectiveTargetFps > 0 && fps >= (effectiveTargetFps - deadband) // at/above target (works under a frame cap)
         if (primeParked) {
             val hurt = !holding // parking cost frames ⇒ the prime was needed after all
-            val unpark = !aggressivePark || thermal || targetFps <= 0 ||
+            val unpark = !aggressivePark || thermal || effectiveTargetFps <= 0 ||
                 hurt || jank > jankAtPark + JANK_TOL || action == Action.RAISE
             if (unpark) {
                 setCoresOnline(cores, true)
@@ -425,7 +523,7 @@ class AutoTuneController(
         // Don't park until the game has settled into continuous play (sessionSettled). During the initial
         // load the screen renders erratically — stalls and stutters — with the prime idle, which otherwise
         // looks parkable and only slows the load.
-        val eligible = aggressivePark && steady && targetFps > 0 && !thermal && sessionSettled &&
+        val eligible = aggressivePark && steady && effectiveTargetFps > 0 && !thermal && sessionSettled &&
             bottleneck != Bottleneck.CPU && primeNotPegged &&
             holding && jank <= PARK_JANK_MAX && primeAtFloor
         parkSteady = if (eligible) parkSteady + 1 else 0
@@ -488,8 +586,10 @@ class AutoTuneController(
         // the bug). Once latched the settle below outranks the recovery lockout, which otherwise fires forever on
         // a chronically-rough prime-walled game (jankEma ≫ LOCK_JANK) and pumps heat raising clocks that can't
         // lift a prime-gated frame.
-        val reachedTarget = targetFps <= 0 || fps >= targetFps
-        val below = targetFps > 0 && fps < targetFps * TARGET_HYST_LO
+        val deadband = if (effectiveTargetFps <= 30) 1.0f else 1.2f
+        val lo = effectiveTargetFps - deadband
+        val reachedTarget = effectiveTargetFps <= 0 || fps >= lo
+        val below = effectiveTargetFps > 0 && fps < lo
         // Gated to Odin power tuning: the SD 8 Gen 2's prime SCALES, so it must keep chasing (raising) — never
         // settle. With the flag off, primeWalled is always false ⇒ the latch never engages and both settle
         // short-circuits below are skipped.
@@ -556,11 +656,10 @@ class AutoTuneController(
             return if (raiseAll(policies)) Action.RAISE else Action.HOLD
         }
         // Max target = uncapped: keep the clocks open; only the thermal guard above ever trims.
-        if (targetFps <= 0) {
+        if (effectiveTargetFps <= 0) {
             lastTrimPolicy = null
             return if (raiseAll(policies)) Action.RAISE else Action.HOLD
         }
-        val lo = targetFps * TARGET_HYST_LO
         // Recovery lockout — the jank rail made *sustained*. One bad trim is caught by the single-undo rails
         // just below; a dip or roughness that persists for ≥ LOCK_ENTER_TICKS is a real stutter (we harvested
         // too far, or the scene got heavier). Then: stop harvesting, snap the caps up to the last smooth point
@@ -609,6 +708,8 @@ class AutoTuneController(
         // At/above target (overshooting, or holding under the Game-Mode cap): harvest the slack. Hill-climb
         // — trim the next non-bottleneck domain a notch; the rails above back it off if it costs frames.
         if (steady && fps >= lo) {
+            hadReachedTarget = true
+            dropStreak = 0
             // Remember this smooth, in-band point so a later stutter can snap straight back to it.
             if (jank < LOCK_JANK) {
                 lastGoodCaps.clear()
@@ -622,7 +723,7 @@ class AutoTuneController(
             // when nothing is saturated, raising can't help (emulator/IO overhead) so just stop harvesting.
             // Either way, never harvest deeper while the tail is tight.
             val gate = gateParams()
-            val budgetMs = if (targetFps > 0) 1000f / targetFps else null
+            val budgetMs = if (effectiveTargetFps > 0) 1000f / effectiveTargetFps else null
             val tail = tailEma.takeIf { it > 0f }
             val overBudget = budgetMs != null && tail != null && tail >= budgetMs * gate.overFrac
             val tailTight = budgetMs != null && tail != null && tail >= budgetMs * gate.nearFrac
@@ -644,6 +745,15 @@ class AutoTuneController(
         }
         // Below the target. Don't assume low fps means "needs more clock" — *probe* and watch the response.
         if (fps < lo) {
+            // Anti-Spike: isolated drops < 2 consecutive clock cycles without a hardware bottleneck
+            // are ignored to absorb runtime shader compiles or JIT spikes
+            if (hadReachedTarget && bottleneck == Bottleneck.NONE) {
+                dropStreak++
+                if (dropStreak < 2) {
+                    lastTrimPolicy = null
+                    return Action.HOLD
+                }
+            }
             // Resolve the last clock-probe: did raising that domain actually move fps?
             val probe = pendingRaise
             var probeHelped = false
@@ -804,6 +914,14 @@ class AutoTuneController(
         for (p in raiseOrder(policies)) {
             if (p.id in skip) continue
             val cur = capPercent[p.id] ?: 100
+            // Adreno 740: prevent automatic scaling to 680+ MHz if GPU busy < 80%
+            if (wattCapAndSettleEnabled && p.isGpu && gpuBusyPct in 0 until 80 && p.selectableMaxFreq > 520_000) {
+                val nextCap = (cur + stepFor(p)).coerceAtMost(100)
+                val targetFreq = p.selectableMaxFreq * nextCap / 100
+                if (targetFreq > 520_000) {
+                    continue
+                }
+            }
             if (cur < 100) {
                 capPercent[p.id] = (cur + stepFor(p)).coerceAtMost(100)
                 return p.id
@@ -1022,6 +1140,7 @@ class AutoTuneController(
         private const val POWER_COOLDOWN_TICKS = 4 // suppress chase-raises this many ticks after the cap fired
         private const val PRIME_BOUND_CONFIRM = 3 // prime-bound below-target ticks before the settle latches on
         private const val PRIME_BOUND_RELEASE = 3 // reach-target/shift ticks before it releases (engage-fast/release-slow)
+        const val CAP_LOCK_MIN_TICKS = 4 // ~2s at 500ms intervals for volatile cap lock
 
         const val CPU_MIN_PERCENT = 35
         const val GPU_MIN_PERCENT = 40 // responsive gaming floor (keeps ramp headroom)

@@ -559,6 +559,9 @@ class ForegroundAppMonitorService : Service() {
 
     // ── AutoTDP: dynamic CPU→GPU clock trimming that holds the game's refresh-rate FPS ──
     private val autoTune = AutoTuneController()
+    private val cpuFloorController = com.kei.pulse.data.CpuFloorController()
+    private var memoryTunedForEmulator = false
+    private var complexEmulatorFloorApplied = false
     private var autoTdpPackage: String? = null
     private var autoTdpTick = 0
     private var autoTdpLogTick = 0
@@ -620,6 +623,14 @@ class ForegroundAppMonitorService : Service() {
         // auto-curve off-main so a teardown can't strand it in manual mode with no vendor thermal regulation.
         if (customFanRunning) {
             Thread { runCatching { fanController.setMode(FanController.SMART) } }.start()
+        }
+        if (memoryTunedForEmulator) {
+            Thread { runCatching { com.kei.pulse.data.MemoryTuner.restoreMemoryTuning() } }.start()
+            memoryTunedForEmulator = false
+        }
+        if (complexEmulatorFloorApplied && overlayPolicies.isNotEmpty()) {
+            Thread { runCatching { cpuFloorController.setFloor(overlayPolicies, 0) } }.start()
+            complexEmulatorFloorApplied = false
         }
         serviceScope.cancel()
         super.onDestroy()
@@ -1772,6 +1783,7 @@ class ForegroundAppMonitorService : Service() {
      */
     private suspend fun handleForegroundChange(foreground: String, force: Boolean = false) {
         transitionMutex.withLock {
+            autoTune.resetSessionState()
             val config = container.perAppConfigStorage.configs.first()
                 .firstOrNull { it.packageName == foreground }
             // Global default: AutoTDP also engages for any foreground app (except PULSE + the home
@@ -1791,6 +1803,23 @@ class ForegroundAppMonitorService : Service() {
                     // Release any prior AutoTDP session first (e.g. switching directly between apps).
                     stopAutoTdp()
                     clearBoundReassert() // drop any prior Custom/tier cap-hold + its locks before re-binding
+                    if (memoryTunedForEmulator) {
+                        com.kei.pulse.data.MemoryTuner.restoreMemoryTuning()
+                        memoryTunedForEmulator = false
+                    }
+                    if (complexEmulatorFloorApplied) {
+                        cpuFloorController.setFloor(ensurePolicies(), 0)
+                        complexEmulatorFloorApplied = false
+                    }
+                    if (com.kei.pulse.data.MemoryTuner.isHighMemoryEmulator(foreground)) {
+                        val isBase8Gb = com.kei.pulse.data.MemoryTuner.isBaseModel8Gb()
+                        com.kei.pulse.data.MemoryTuner.applyMemoryTuning(isBase8Gb)
+                        memoryTunedForEmulator = true
+                    }
+                    if (com.kei.pulse.data.MemoryTuner.isComplexEmulator(foreground)) {
+                        cpuFloorController.setFloor(ensurePolicies(), 40)
+                        complexEmulatorFloorApplied = true
+                    }
                     val firstEntry = boundPackage == null
                     when {
                         config != null && PerAppConfig.isAuto(config.profileBinding) ->
@@ -1822,6 +1851,14 @@ class ForegroundAppMonitorService : Service() {
                     // Left the bound app for a neutral one (PULSE itself or the home screen), so the
                     // tuner always shows (and edits) the general OS state, never a game's.
                     val wasExplicit = boundConfig != null
+                    if (memoryTunedForEmulator) {
+                        com.kei.pulse.data.MemoryTuner.restoreMemoryTuning()
+                        memoryTunedForEmulator = false
+                    }
+                    if (complexEmulatorFloorApplied) {
+                        cpuFloorController.setFloor(ensurePolicies(), 0)
+                        complexEmulatorFloorApplied = false
+                    }
                     persistMeasuredDraw() // final draw stats write for the session
                     pauseSession() // accrue play time; resumes if the user returns to this game
                     stopAutoTdp() // reopen clocks before restoring the pre-game snapshot
@@ -2005,7 +2042,7 @@ class ForegroundAppMonitorService : Service() {
         private const val NOTIFICATION_ID = 32
         // Diagnostic AutoTDP logging (adb logcat -s PulseAutoTdp) — on while verifying on-device.
         private const val AUTO_DEBUG = true
-        private const val POLL_INTERVAL_MS = 1_000L
+        private const val POLL_INTERVAL_MS = 500L
         private const val FAN_SLEW_MS = 300L // smooth-ramp cadence: small steps → smooth & quiet
         private const val FAN_RECHECK_MS = 120L // duty re-check cadence: catch the vendor's game-transition
         // 50% reset fast enough that the re-pin is inaudible (decoupled from the slower ramp above)

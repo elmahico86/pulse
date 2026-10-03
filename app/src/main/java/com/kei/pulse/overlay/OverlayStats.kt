@@ -14,6 +14,8 @@ data class OverlayStats(
     val profileLabel: String = "",
     /** Power to display (W): EMA-smoothed measured draw on battery, or the charge rate while plugged in. */
     val powerDrawW: Float? = null,
+    /** Real instantaneous wattage (voltage * current) exposed directly from live telemetry. */
+    val realWattage: Float? = telemetry.batteryDrawW,
     /** True while charging: [powerDrawW] is the charge rate into the battery, not system draw (overlay shows ⚡). */
     val powerIsCharging: Boolean = false,
     /** Battery minutes to show: time-remaining on battery, or time-to-full while charging; null when unknown. */

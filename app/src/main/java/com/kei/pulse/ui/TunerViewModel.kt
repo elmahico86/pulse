@@ -197,8 +197,9 @@ class TunerViewModel(
     private val _autoTdpFpsTarget = MutableStateFlow(60)
     val autoTdpFpsTarget: StateFlow<Int> = _autoTdpFpsTarget
 
-    /** AutoTDP FPS-target options for this device's SoC (Odin: 30/40/60/90/120; 8 Gen 2: 60/90/120). */
-    val autoTdpFpsOptions: List<Int> = PerAppConfig.fpsTargetsFor(repository.socModel())
+    /** AutoTDP FPS-target options resolved dynamically from the active display refresh rate. */
+    val autoTdpFpsOptions: List<Int>
+        get() = com.kei.pulse.data.DisplayController.getSupportedFpsTargets()
 
     /** Whether to show per-mode watt caps on the AutoTDP chips — only the Odin enforces them. */
     val autoTdpShowWattCaps: Boolean =

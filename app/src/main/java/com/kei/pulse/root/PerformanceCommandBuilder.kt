@@ -36,7 +36,13 @@ class PerformanceCommandBuilder {
                     val floor = policy.supportedFrequencies.minOrNull() ?: policy.minFreq
                     if (floor > 0) write(lines, "${policy.policyPath}/scaling_min_freq", floor.toLong(), targetMode)
                 }
-                write(lines, policy.scalingMaxPath, value.toLong(), targetMode)
+                val finalValue = if (policy.id == SM8550_PRIME_POLICY_ID && !isReset && value > CORTEX_X3_MAX_FREQ_KHZ) {
+                    lines += "# Limita il Cortex-X3 al punto ottimale di tensione/frequenza (punto di efficienza a ~2.016 GHz)"
+                    CORTEX_X3_MAX_FREQ_KHZ.toLong()
+                } else {
+                    value.toLong()
+                }
+                write(lines, policy.scalingMaxPath, finalValue, targetMode)
             }
         }
 
@@ -58,6 +64,9 @@ class PerformanceCommandBuilder {
         policy: CpuPolicyInfo,
         valueKHz: Int,
     ) {
+        // Disaccoppiamento scaling Adreno 740 da carico CPU
+        lines += "if [ -f /sys/class/kgsl/kgsl-3d0/devfreq/adrenoboost ]; then echo 0 > /sys/class/kgsl/kgsl-3d0/devfreq/adrenoboost; fi"
+
         val maxLevel = gpuPowerLevelFor(policy, valueKHz)
         val slowestLevel = (policy.supportedFrequencies.size - 1).coerceAtLeast(maxLevel)
         val minPath = "${policy.policyPath}/min_pwrlevel"
@@ -84,5 +93,16 @@ class PerformanceCommandBuilder {
             if (exact >= 0) exact else asc.indices.minByOrNull { kotlin.math.abs(asc[it] - valueKHz) } ?: asc.lastIndex
         }
         return (asc.size - 1 - pos).coerceIn(0, asc.lastIndex)
+    }
+
+    companion object {
+        /** SM8550 Cortex-X3 efficiency voltage point ceiling (~2.016 GHz). */
+        const val CORTEX_X3_MAX_FREQ_KHZ = 2_016_000
+
+        /** SM8550 Cluster policy IDs */
+        const val SM8550_LITTLE_POLICY_ID = 0  // 3x Cortex-A510
+        const val SM8550_MID_EFF_POLICY_ID = 3 // 2x Cortex-A710
+        const val SM8550_MID_PERF_POLICY_ID = 5 // 2x Cortex-A715
+        const val SM8550_PRIME_POLICY_ID = 7   // 1x Cortex-X3
     }
 }

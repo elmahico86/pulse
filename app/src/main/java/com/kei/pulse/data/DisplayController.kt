@@ -44,5 +44,49 @@ class DisplayController {
     companion object {
         /** Offered render scales (percent of native). 100 = native. */
         val SCALES = listOf(100, 85, 75, 67, 50)
+
+        /** Target FPS options for high-refresh panels (>= 115 Hz, e.g. 120 Hz). */
+        val TARGETS_HIGH_REFRESH = listOf(30, 40, 60, 120)
+
+        /** Target FPS options for standard 60 Hz panels (40 and 45 are excluded to avoid judder). */
+        val TARGETS_60HZ = listOf(30, 50, 60)
+
+        @Volatile
+        var cachedRefreshRate: Float = 60f
+
+        /**
+         * Resolves supported FPS targets for a given refresh rate:
+         * - >= 115 Hz: [30, 40, 60, 120]
+         * - Standard 60 Hz (< 115 Hz): [30, 50, 60]
+         */
+        fun fpsTargetsForRefreshRate(refreshRate: Float): List<Int> =
+            if (refreshRate >= 115f) TARGETS_HIGH_REFRESH else TARGETS_60HZ
+
+        /**
+         * Reads the active video mode refresh rate from WindowManager (defaultDisplay.mode.refreshRate)
+         * or cached rate, and returns the exact compatible divisor target FPS list to prevent frame judder.
+         */
+        fun getSupportedFpsTargets(context: android.content.Context? = null): List<Int> {
+            val rate = if (context != null) readRefreshRate(context) else cachedRefreshRate
+            return fpsTargetsForRefreshRate(rate)
+        }
+
+        /**
+         * Queries the active display's refresh rate via WindowManager and updates cachedRefreshRate.
+         */
+        fun readRefreshRate(context: android.content.Context): Float {
+            return runCatching {
+                val wm = context.getSystemService(android.content.Context.WINDOW_SERVICE) as? android.view.WindowManager
+                val display = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    context.display ?: @Suppress("DEPRECATION") wm?.defaultDisplay
+                } else {
+                    @Suppress("DEPRECATION")
+                    wm?.defaultDisplay
+                }
+                val rate = display?.mode?.refreshRate ?: 60f
+                cachedRefreshRate = rate
+                rate
+            }.getOrDefault(cachedRefreshRate)
+        }
     }
 }

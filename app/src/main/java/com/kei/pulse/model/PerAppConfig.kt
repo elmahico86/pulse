@@ -120,6 +120,10 @@ data class PerAppConfig(
             else -> options.minByOrNull { kotlin.math.abs(it - target) }!!
         }
 
+        /** Validate whether an FPS target is valid (supports 30, 40, 50, 60, 120 FPS). */
+        fun isValidFpsTarget(target: Int, options: List<Int> = emptyList()): Boolean =
+            if (options.isNotEmpty()) target in options else target in listOf(30, 40, 50, 60, 120)
+
         /** Display label for an FPS target (legacy `0` = "Max"; current options are all concrete rates). */
         fun fpsTargetLabel(target: Int): String = if (target <= 0) "Max" else target.toString()
 
