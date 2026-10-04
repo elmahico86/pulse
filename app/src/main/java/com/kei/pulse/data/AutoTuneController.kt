@@ -90,6 +90,20 @@ class AutoTuneController(
         dropStreak = 0
     }
 
+    /**
+     * Clears an active volatile engine cap (e.g. Fast Uncap when leaving PAL/30 FPS content).
+     * Restores effectiveFpsTarget to targetFps and clears cap stability counters.
+     */
+    private fun clearEngineCap() {
+        engineCapDetected = false
+        effectiveFpsTarget = targetFps
+        cap50Ticks = 0
+        cap30Ticks = 0
+        positiveStepAttempted = false
+        hadReachedTarget = true
+        dropStreak = 0
+    }
+
     /** Opt-in: offline the prime cores when they aren't the limiter (set by the service per session). */
     var aggressivePark: Boolean = false
 
@@ -326,22 +340,10 @@ class AutoTuneController(
 
         // Fast Uncap: Instant uncap if framerate exceeds threshold (PAL->NTSC > 51.5, 30->60 > 31.5)
         if (engineCapDetected) {
-            if (effectiveFpsTarget == 50 && fps > 51.5f) {
-                engineCapDetected = false
-                effectiveFpsTarget = targetFps
-                cap50Ticks = 0
-                cap30Ticks = 0
-                positiveStepAttempted = false
-                hadReachedTarget = true
-                dropStreak = 0
-            } else if (effectiveFpsTarget == 30 && fps > 31.5f) {
-                engineCapDetected = false
-                effectiveFpsTarget = targetFps
-                cap50Ticks = 0
-                cap30Ticks = 0
-                positiveStepAttempted = false
-                hadReachedTarget = true
-                dropStreak = 0
+            val shouldUncap50 = effectiveFpsTarget == 50 && fps > 51.5f
+            val shouldUncap30 = effectiveFpsTarget == 30 && fps > 31.5f
+            if (shouldUncap50 || shouldUncap30) {
+                clearEngineCap()
             }
         }
 

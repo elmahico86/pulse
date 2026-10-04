@@ -29,6 +29,8 @@ val hasReleaseSigningConfig = listOf(
 
 android {
     namespace = "com.kei.pulse"
+    // compileSdk/targetSdk 34 is pinned for strict compatibility with AYN Odin 2's Android 13 firmware (API 33)
+    // and to avoid premature API 35 predictive back gesture changes.
     compileSdk = 34
 
     defaultConfig {
@@ -63,9 +65,12 @@ android {
         }
 
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             if (hasReleaseSigningConfig) {
                 signingConfig = signingConfigs.getByName("release")
+            } else {
+                signingConfig = signingConfigs.getByName("debug")
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

@@ -72,4 +72,37 @@ class MemoryTunerTest {
         assertTrue(MemoryTuner.isComplexEmulator("com.winlator"))
         assertFalse(MemoryTuner.isComplexEmulator("org.yuzu.yuzu_emu"))
     }
+
+    @Test
+    fun isolatedInstanceSupportsDependencyInjectionAndCacheClear() {
+        val executedCommands = mutableListOf<String>()
+        var mockMeminfo = "MemTotal:        7985408 kB\n"
+
+        val tuner = MemoryTuner(
+            runCommand = { cmd ->
+                executedCommands.add(cmd)
+                null
+            },
+            memInfoReader = { _ -> mockMeminfo },
+        )
+
+        assertTrue("First read detects 8GB Base model", tuner.isBaseModel8Gb())
+        assertEquals(7985408L, tuner.readTotalMemKb())
+
+        // Change mock source, verify cached value is returned
+        mockMeminfo = "MemTotal:       15728640 kB\n"
+        assertEquals("Cached total memory should be returned", 7985408L, tuner.readTotalMemKb())
+
+        // Clear cache and verify updated value is read
+        tuner.clearCache()
+        assertEquals("Fresh value after clearCache", 15728640L, tuner.readTotalMemKb())
+        assertFalse("16GB model is not Base", tuner.isBaseModel8Gb())
+
+        // Verify command execution
+        tuner.applyMemoryTuning(isBase8Gb = true)
+        tuner.restoreMemoryTuning()
+        assertEquals(2, executedCommands.size)
+        assertTrue(executedCommands[0].contains("swappiness"))
+        assertTrue(executedCommands[1].contains("swappiness"))
+    }
 }

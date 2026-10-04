@@ -18,20 +18,25 @@ import java.io.File
  *
  * Reverts to stock (`swappiness=60`, `vfs_cache_pressure=100`) when leaving emulators.
  */
-object MemoryTuner {
+open class MemoryTuner(
+    private val runCommand: (String) -> String? = RootSupport::runRootCommand,
+    private val memInfoReader: (String) -> String? = { path ->
+        File(path).takeIf { it.exists() }?.readText()?.takeIf { it.isNotBlank() }
+    },
+) {
 
-    const val MEM_TOTAL_8GB_THRESHOLD_KB = 9_000_000L
-
-    @Volatile
     private var cachedTotalMemKb: Long? = null
+
+    fun clearCache() {
+        cachedTotalMemKb = null
+    }
 
     fun readTotalMemKb(memInfoPath: String = "/proc/meminfo"): Long {
         if (memInfoPath == "/proc/meminfo") {
             cachedTotalMemKb?.let { return it }
         }
         return runCatching {
-            val text = File(memInfoPath).takeIf { it.exists() }?.readText()?.takeIf { it.isNotBlank() }
-                ?: RootSupport.runRootCommand("cat $memInfoPath")
+            val text = memInfoReader(memInfoPath) ?: runCommand("cat $memInfoPath")
             val kb = parseTotalMemKb(text)
             if (kb > 0L && memInfoPath == "/proc/meminfo") {
                 cachedTotalMemKb = kb
@@ -95,7 +100,7 @@ object MemoryTuner {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .joinToString("; ")
-        RootSupport.runRootCommand(script)
+        runCommand(script)
         return true
     }
 
@@ -104,7 +109,11 @@ object MemoryTuner {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .joinToString("; ")
-        RootSupport.runRootCommand(script)
+        runCommand(script)
         return true
+    }
+
+    companion object : MemoryTuner() {
+        const val MEM_TOTAL_8GB_THRESHOLD_KB = 9_000_000L
     }
 }
