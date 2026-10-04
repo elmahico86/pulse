@@ -56,13 +56,29 @@ class MemoryTunerTest {
     @Test
     fun classifiesHighMemoryEmulators() {
         assertTrue(MemoryTuner.isHighMemoryEmulator("com.winlator"))
+        assertTrue(MemoryTuner.isHighMemoryEmulator("com.winlator.cmod"))
         assertTrue(MemoryTuner.isHighMemoryEmulator("com.mobox"))
         assertTrue(MemoryTuner.isHighMemoryEmulator("com.termux"))
         assertTrue(MemoryTuner.isHighMemoryEmulator("com.eden.launcher"))
         assertTrue(MemoryTuner.isHighMemoryEmulator("org.yuzu.yuzu_emu"))
         assertTrue(MemoryTuner.isHighMemoryEmulator("org.suyu.suyu_emu"))
         assertTrue(MemoryTuner.isHighMemoryEmulator("org.sudachi.sudachi_emu"))
+        assertTrue(MemoryTuner.isHighMemoryEmulator("org.citra.citra_emu.canary"))
+        assertTrue(MemoryTuner.isHighMemoryEmulator("org.dolphinemu.dolphinemu"))
+        assertTrue(MemoryTuner.isHighMemoryEmulator("xyz.nethersx2.android"))
+        // Reject false positives containing substring fragments:
         assertFalse(MemoryTuner.isHighMemoryEmulator("com.android.chrome"))
+        assertFalse(MemoryTuner.isHighMemoryEmulator("com.recalcitrante.app"))
+        assertFalse(MemoryTuner.isHighMemoryEmulator("com.citrazen.notes"))
+    }
+
+    @Test
+    fun supportsDynamicRegistrationOfCustomEmulatorPackages() {
+        val tuner = MemoryTuner()
+        val customApp = "com.custom.myemulator"
+        assertFalse(tuner.isHighMemoryEmulator(customApp))
+        tuner.registerHighMemoryPackage(customApp)
+        assertTrue(tuner.isHighMemoryEmulator(customApp))
     }
 
     @Test
@@ -70,7 +86,9 @@ class MemoryTunerTest {
         assertTrue(MemoryTuner.isComplexEmulator("xyz.nethersx2.android"))
         assertTrue(MemoryTuner.isComplexEmulator("xyz.aethersx2.android"))
         assertTrue(MemoryTuner.isComplexEmulator("com.winlator"))
+        assertTrue(MemoryTuner.isComplexEmulator("com.winlator.glibc"))
         assertFalse(MemoryTuner.isComplexEmulator("org.yuzu.yuzu_emu"))
+        assertFalse(MemoryTuner.isComplexEmulator("com.android.chrome"))
     }
 
     @Test

@@ -29,6 +29,6 @@
 -keep class com.kei.pulse.data.ProfileStorageCodec** { *; }
 
 # 4. Jetpack Compose and Lifecycle
--keep class androidx.compose.** { *; }
+# Rely on Compose's official consumer ProGuard rules from Compose AARs
 -dontwarn androidx.compose.**
 -keep class androidx.lifecycle.** { *; }

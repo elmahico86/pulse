@@ -55,28 +55,27 @@ open class MemoryTuner(
         return totalMemKb in 1..MEM_TOTAL_8GB_THRESHOLD_KB
     }
 
+    private val customHighMemoryPackages = mutableSetOf<String>()
+
+    fun registerHighMemoryPackage(packageName: String) {
+        customHighMemoryPackages.add(packageName.lowercase().trim())
+    }
+
     fun isHighMemoryEmulator(packageName: String?): Boolean {
         if (packageName.isNullOrBlank()) return false
-        val pkg = packageName.lowercase()
-        return pkg.contains("winlator") ||
-            pkg.contains("mobox") ||
-            pkg.contains("termux") ||
-            pkg.contains("eden") ||
-            pkg.contains("yuzu") ||
-            pkg.contains("suyu") ||
-            pkg.contains("sudachi") ||
-            pkg.contains("citra") ||
-            pkg.contains("dolphin") ||
-            pkg.contains("nethersx2") ||
-            pkg.contains("aethersx2")
+        val pkg = packageName.lowercase().trim()
+        if (customHighMemoryPackages.contains(pkg)) return true
+        if (DEFAULT_HIGH_MEMORY_PREFIXES.any { pkg.startsWith(it) }) return true
+        val segments = pkg.split('.', '_', '-')
+        return segments.any { it in DEFAULT_EMULATOR_SEGMENTS }
     }
 
     fun isComplexEmulator(packageName: String?): Boolean {
         if (packageName.isNullOrBlank()) return false
-        val pkg = packageName.lowercase()
-        return pkg.contains("nethersx2") ||
-            pkg.contains("aethersx2") ||
-            pkg.contains("winlator")
+        val pkg = packageName.lowercase().trim()
+        if (pkg.startsWith("xyz.nethersx2.") || pkg.startsWith("xyz.aethersx2.") || pkg.startsWith("com.winlator")) return true
+        val segments = pkg.split('.', '_', '-')
+        return segments.any { it in DEFAULT_COMPLEX_EMULATOR_SEGMENTS }
     }
 
     fun buildTuneScript(isBase8Gb: Boolean): String = buildString {
@@ -115,5 +114,45 @@ open class MemoryTuner(
 
     companion object : MemoryTuner() {
         const val MEM_TOTAL_8GB_THRESHOLD_KB = 9_000_000L
+
+        val DEFAULT_HIGH_MEMORY_PREFIXES: Set<String> = setOf(
+            "com.winlator",
+            "com.mobox",
+            "com.termux",
+            "org.yuzu.",
+            "org.suyu.",
+            "org.sudachi.",
+            "org.eden.",
+            "org.citra.",
+            "org.dolphinemu.",
+            "xyz.nethersx2.",
+            "xyz.aethersx2.",
+            "org.vita3k.",
+            "skyline.emu",
+        )
+
+        val DEFAULT_EMULATOR_SEGMENTS: Set<String> = setOf(
+            "winlator",
+            "mobox",
+            "termux",
+            "eden",
+            "yuzu",
+            "suyu",
+            "sudachi",
+            "citra",
+            "dolphin",
+            "dolphinemu",
+            "nethersx2",
+            "aethersx2",
+            "vita3k",
+            "cemu",
+            "rpcsx",
+        )
+
+        val DEFAULT_COMPLEX_EMULATOR_SEGMENTS: Set<String> = setOf(
+            "nethersx2",
+            "aethersx2",
+            "winlator",
+        )
     }
 }

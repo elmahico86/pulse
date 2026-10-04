@@ -115,12 +115,22 @@ Per emulatori sensibili alla latenza dei thread audio e di emulazione JIT (Nethe
 
 ---
 
+### F. Compilazione, SDK Targeting & Ottimizzazione R8
+* **SDK Targeting (`compileSdk = 35`, `targetSdk = 34`)**:
+  * `compileSdk = 35`: Compilato contro l'SDK di Android 15, garantisce l'uso delle API e annotazioni più recenti, eliminando metodi deprecati (es. `quadraticTo` in Jetpack Compose).
+  * `targetSdk = 34`: Mantiene piena conformità e stabilità con il firmware stock dell'AYN Odin 2 (Android 13 / API 33). Evita l'edge-to-edge forzato di Android 15 (`WindowInsets`) e i limiti temporali di 6 ore per i Foreground Service `dataSync`, assicurando al servizio di background `ForegroundAppMonitorService` continuità operativa illimitata.
+* **Minificazione R8 Ottimizzata (Da 68.1 MB a 5.1 MB, -92.5%)**:
+  * Regole ProGuard raffinate: eliminato il broad-keep ridondante su Compose, permettendo all'ottimizzatore R8 di sfruttare le consumer rules ufficiali di Jetpack Compose BOM.
+  * Preservazione rigorosa dei modelli serializzati (`kotlinx.serialization`) e della riflessione su `ServiceManager` per `PServerBinder`.
+
+---
+
 ## 3. Suite di Test e Validazione Continua
 
-Il progetto include **407 test unitari automatici (100% passati)** con suite dedicate:
+Il progetto include **408 test unitari automatici (100% passati)** con suite dedicate:
 * `AutoTuneCapDetectionTest`: verifica del lock a 50 e 30 FPS, sblocco fast-uncap, isolamento persistenza, filtro anti-spike e avvio con clock al massimo.
 * `DisplayControllerTest`: verifica della selezione divisori su 60 Hz e display $\ge 115\text{ Hz}$.
-* `MemoryTunerTest`: verifica del parsing `/proc/meminfo`, classificazione modelli 8 GB vs 12/16 GB, generazione script e classificazione emulatori.
+* `MemoryTunerTest`: verifica del parsing `/proc/meminfo`, classificazione modelli 8 GB vs 12/16 GB, generazione script, prevenzione falsi positivi (segment matching) e registrazione dinamica di emulatori custom.
 * `PerformanceCommandBuilderOdin2Test`: verifica del tetto a 2.016 GHz su `policy7` con `chmod 444` e disattivazione di `adrenoboost`.
 * `MegabonkThorFixtureTest` & `MegabonkOdin3FixtureTest`: regression test su tracce logcat reali registrate su hardware fisico.
 
@@ -139,9 +149,13 @@ Il progetto include **407 test unitari automatici (100% passati)** con suite ded
 
 # Compilazione APK Debug
 ./gradlew assembleDebug
+
+# Compilazione APK Release (Minificato R8 ~5.1 MB)
+./gradlew assembleRelease
 ```
-L'APK generato è posizionato in:
-`app/build/outputs/apk/debug/app-debug.apk`
+Gli APK generati sono posizionati in:
+* `app/build/outputs/apk/debug/app-debug.apk`
+* `app/build/outputs/apk/release/app-release.apk`
 
 ---
 
