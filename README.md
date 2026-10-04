@@ -32,11 +32,14 @@ If your device ships that service, PULSE just works. If it does not, PULSE tells
 
 | Device | SoC | `ro.soc.model` | GPU | Android |
 | --- | --- | --- | --- | --- |
+| **AYN Odin 2** (Base / Pro / Max / Portal) | Snapdragon 8 Gen 2 | `SM8550` / `kalama` | Adreno 740 | 13 |
 | **AYN Odin 3** | Qualcomm Dragonwing Q8 | `CQ8725S` | Adreno 830 | 15 |
 | **AYN Thor** (Base / Pro / Max) | Snapdragon 8 Gen 2 | `QCS8550` | Adreno 740 | 13 |
 | **Retroid Pocket 6** | Snapdragon 8 Gen 2 | `QCS8550` | Adreno 740 | 13 |
 
-> PULSE reads each device's clusters, per-core frequency ranges, and GPU power levels live from sysfs at runtime, so it adapts to whatever the hardware exposes. Other AYN and Retroid handhelds with a `PServerBinder` service may work — but the three above are what it is tuned and hardware-tested on.
+> **AYN Odin 2 Edition**: This fork includes hardware-specific optimizations (Cortex-X3 voltage ceiling, Adreno 740 decoupling, dynamic 50/30 FPS cap detection, RAM-specific memory tuning, and real-time wattage telemetry). Read the full technical specifications in [ODIN2_EDITION.md](ODIN2_EDITION.md).
+
+> PULSE reads each device's clusters, per-core frequency ranges, and GPU power levels live from sysfs at runtime, so it adapts to whatever the hardware exposes. Other AYN and Retroid handhelds with a `PServerBinder` service may work — but the devices above are what it is tuned and hardware-tested on.
 
 > [!WARNING]
 > **PULSE changes CPU and GPU frequency limits.** That affects stability, thermals, battery life, and performance, and is **not guaranteed safe for your hardware.** Use it only if you understand what frequency limits do and accept the risk. The device's own kernel thermal limiter always stays in charge underneath PULSE, but you are still the one turning the dials.
