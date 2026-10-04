@@ -167,4 +167,15 @@ class AutoTuneCapDetectionTest {
         val drop2 = c.feed(55.0f, cpuBusy = 30, gpuBusy = 30)
         assertEquals("Sustained drop >= 2 cycles must raise", AutoTuneController.Action.RAISE, drop2.action)
     }
+
+    @Test
+    fun locksPalCapWhenStartingDirectlyAt50FpsWithMaxClocks() {
+        val c = newController(60)
+        // Game boots directly into a PAL 50 FPS title with default 100% caps
+        repeat(AutoTuneController.CAP_LOCK_MIN_TICKS) {
+            c.feed(50.0f)
+        }
+        assertTrue("Engine cap lock should detect 50 FPS PAL even when starting at max clocks", c.isEngineCapDetected)
+        assertEquals(50, c.effectiveTargetFps)
+    }
 }

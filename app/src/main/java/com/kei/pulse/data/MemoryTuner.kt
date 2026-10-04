@@ -22,17 +22,27 @@ object MemoryTuner {
 
     const val MEM_TOTAL_8GB_THRESHOLD_KB = 9_000_000L
 
+    @Volatile
+    private var cachedTotalMemKb: Long? = null
+
     fun readTotalMemKb(memInfoPath: String = "/proc/meminfo"): Long {
+        if (memInfoPath == "/proc/meminfo") {
+            cachedTotalMemKb?.let { return it }
+        }
         return runCatching {
-            val text = File(memInfoPath).takeIf { it.exists() }?.readText()
+            val text = File(memInfoPath).takeIf { it.exists() }?.readText()?.takeIf { it.isNotBlank() }
                 ?: RootSupport.runRootCommand("cat $memInfoPath")
-            parseTotalMemKb(text)
+            val kb = parseTotalMemKb(text)
+            if (kb > 0L && memInfoPath == "/proc/meminfo") {
+                cachedTotalMemKb = kb
+            }
+            kb
         }.getOrDefault(0L)
     }
 
     fun parseTotalMemKb(memInfoContent: String?): Long {
         if (memInfoContent.isNullOrBlank()) return 0L
-        val match = Regex("""MemTotal:\s+(\d+)\s+kB""").find(memInfoContent)
+        val match = Regex("""MemTotal:\s+(\d+)\s+kB""", RegexOption.IGNORE_CASE).find(memInfoContent)
         return match?.groupValues?.get(1)?.toLongOrNull() ?: 0L
     }
 
@@ -50,7 +60,10 @@ object MemoryTuner {
             pkg.contains("yuzu") ||
             pkg.contains("suyu") ||
             pkg.contains("sudachi") ||
-            pkg.contains("citra")
+            pkg.contains("citra") ||
+            pkg.contains("dolphin") ||
+            pkg.contains("nethersx2") ||
+            pkg.contains("aethersx2")
     }
 
     fun isComplexEmulator(packageName: String?): Boolean {
@@ -65,6 +78,7 @@ object MemoryTuner {
         if (isBase8Gb) {
             appendLine("echo 80 > /proc/sys/vm/swappiness")
             appendLine("echo 50 > /proc/sys/vm/vfs_cache_pressure")
+            appendLine("sync")
             appendLine("echo 3 > /proc/sys/vm/drop_caches")
         } else {
             appendLine("echo 10 > /proc/sys/vm/swappiness")

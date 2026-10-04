@@ -830,6 +830,8 @@ class AutoTuneController(
                 fpsBeforeRaise = fps
                 lastTrimPolicy = null
                 return Action.RAISE
+            } else {
+                positiveStepAttempted = true
             }
             // Raising is exhausted (everything raiseable is maxed or already proven useless) yet fps is
             // still below target ⇒ content-/externally-capped, not clock-starved. Mark every domain

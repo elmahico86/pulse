@@ -569,6 +569,7 @@ class ForegroundAppMonitorService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        com.kei.pulse.data.DisplayController.readRefreshRate(this)
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
@@ -1394,10 +1395,14 @@ class ForegroundAppMonitorService : Service() {
     private suspend fun applyAutoTdpRegulation(pkg: String, config: PerAppConfig?) {
         val settings = container.settingsStorage.settings.first()
         val soc = container.repository.socModel()
-        // Snap to this SoC's valid options so a legacy 45/0 or an Odin value carried onto an 8 Gen 2 can't slip through.
+        val allowedTargets = if (com.kei.pulse.data.DisplayController.cachedRefreshRate >= 115f) {
+            com.kei.pulse.data.DisplayController.TARGETS_HIGH_REFRESH
+        } else {
+            PerAppConfig.fpsTargetsFor(soc)
+        }
         val target = PerAppConfig.snapFpsTarget(
             config?.fpsTarget ?: settings.autoTdpFpsTarget,
-            PerAppConfig.fpsTargetsFor(soc),
+            allowedTargets,
         )
         autoTune.targetFps = target
         // Per-app parking / bias override the global default (per-app-first).
@@ -1495,11 +1500,11 @@ class ForegroundAppMonitorService : Service() {
     }
 
     /**
-     * Advance the AutoTDP loop ~every other poll (≈2s). Passes the live battery draw so the controller
+     * Advance the AutoTDP loop on each 500ms poll. Passes the live battery draw so the controller
      * can learn the SoC's CPU/GPU power split; the learned model is persisted periodically.
      */
     private fun stepAutoTdp(policies: List<CpuPolicyInfo>, telemetry: TelemetrySnapshot, fps: FpsReader.FpsSample?) {
-        if (autoTdpTick++ % 2 != 0) return
+        autoTdpTick++
         val drawW = telemetry.batteryDrawW?.takeIf { telemetry.isDischarging }
         // Peak load among the PRIME cluster's own cores (highest-max-freq CPU policy) — the park guard, so a
         // busy perf core running the game thread can't block parking an idle prime.
