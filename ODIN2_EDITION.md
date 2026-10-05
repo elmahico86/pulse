@@ -116,31 +116,41 @@ Per emulatori sensibili alla latenza dei thread audio e di emulazione JIT (Nethe
 ---
 
 ### F. Compilazione, SDK Targeting & Ottimizzazione R8
-* **SDK Targeting (`compileSdk = 35`, `targetSdk = 34`)**:
-  * `compileSdk = 35`: Compilato contro l'SDK di Android 15, garantisce l'uso delle API e annotazioni più recenti, eliminando metodi deprecati (es. `quadraticTo` in Jetpack Compose).
-  * `targetSdk = 34`: Mantiene piena conformità e stabilità con il firmware stock dell'AYN Odin 2 (Android 13 / API 33). Evita l'edge-to-edge forzato di Android 15 (`WindowInsets`) e i limiti temporali di 6 ore per i Foreground Service `dataSync`, assicurando al servizio di background `ForegroundAppMonitorService` continuità operativa illimitata.
+* **SDK Targeting (`compileSdk = 35`, `targetSdk = 35`)**:
+  * Pienamente allineato ai requisiti moderni di Android 15 (API 35) e alle linee guida di Google Play (`#pre13`).
+  * `enableEdgeToEdge()` integrato nativamente nelle Activity Compose.
+  * Servizio di background dichiarato con `foregroundServiceType="specialUse"` e `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` per l'automazione dei profili di gioco hardware.
+* **Decomposizione Modulare del Servizio Foreground**:
+  * `ForegroundAppMonitorService` snellito e decompresso mediante estrazione di coordinator dedicati:
+    * `FanSessionCoordinator`: gestione completa del ciclo di vita della ventola, curve PI, idle-on-smart gate e loop rapido a 60 ms.
+    * `BrightnessVolumeController`: isolamento delle interfacce hardware per luminosità root e volume `AudioManager`.
+    * `GameplaySessionTracker`: tracciamento puro e testabile a livello JVM dei tempi di gioco attivi per-game.
 * **Minificazione R8 Ottimizzata (Da 68.1 MB a 5.1 MB, -92.5%)**:
   * Regole ProGuard raffinate: eliminato il broad-keep ridondante su Compose, permettendo all'ottimizzatore R8 di sfruttare le consumer rules ufficiali di Jetpack Compose BOM.
   * Preservazione rigorosa dei modelli serializzati (`kotlinx.serialization`) e della riflessione su `ServiceManager` per `PServerBinder`.
+* **Firma GPG e Integrità SHA-256 (CI/CD)**:
+  * La pipeline CI genera automaticamente il file `SHA256SUMS` contenente gli hash crittografici di tutti gli APK.
+  * Se configurata la chiave segreta `GPG_SIGNING_KEY` nei secrets del repository, la CI produce la firma staccata `SHA256SUMS.asc`.
 
 ---
 
 ## 3. Suite di Test e Validazione Continua
 
-Il progetto include **408 test unitari automatici (100% passati)** con suite dedicate:
+Il progetto include **411 test unitari automatici (100% passati)** con suite dedicate:
 * `AutoTuneCapDetectionTest`: verifica del lock a 50 e 30 FPS, sblocco fast-uncap, isolamento persistenza, filtro anti-spike e avvio con clock al massimo.
 * `DisplayControllerTest`: verifica della selezione divisori su 60 Hz e display $\ge 115\text{ Hz}$.
 * `MemoryTunerTest`: verifica del parsing `/proc/meminfo`, classificazione modelli 8 GB vs 12/16 GB, generazione script, prevenzione falsi positivi (segment matching) e registrazione dinamica di emulatori custom.
+* `GameplaySessionTrackerTest`: verifica del tracciamento tempo di gioco, pause, riprese e cambi applicazione.
 * `PerformanceCommandBuilderOdin2Test`: verifica del tetto a 2.016 GHz su `policy7` con `chmod 444` e disattivazione di `adrenoboost`.
 * `MegabonkThorFixtureTest` & `MegabonkOdin3FixtureTest`: regression test su tracce logcat reali registrate su hardware fisico.
 
 ---
 
-## 4. Compilazione e Installazione
+## 4. Compilazione, Installazione e Verifica Integrità
 
 ### Prerequisiti
 * JDK 17 o 21 (es. Android Studio JBR)
-* Android SDK (API 34/35)
+* Android SDK (API 35)
 
 ### Build da Terminale
 ```bash
@@ -156,6 +166,15 @@ Il progetto include **408 test unitari automatici (100% passati)** con suite ded
 Gli APK generati sono posizionati in:
 * `app/build/outputs/apk/debug/app-debug.apk`
 * `app/build/outputs/apk/release/app-release.apk`
+
+### Verifica Integrità e Firma GPG
+```bash
+# Verifica del checksum SHA-256
+sha256sum -c SHA256SUMS
+
+# Verifica della firma crittografica GPG
+gpg --verify SHA256SUMS.asc SHA256SUMS
+```
 
 ---
 

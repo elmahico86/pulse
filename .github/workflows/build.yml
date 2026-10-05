@@ -59,6 +59,25 @@ jobs:
       - name: Build debug & release APKs
         run: ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace
 
+      - name: Generate Checksums & Optional GPG Signature
+        env:
+          GPG_KEY: ${{ secrets.GPG_SIGNING_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          mkdir -p build-manifests
+          cd app/build/outputs/apk
+          sha256sum release/*.apk debug/*.apk > ../../../../build-manifests/SHA256SUMS
+          cd ../../../../build-manifests
+          cat SHA256SUMS
+          if [ -n "$GPG_KEY" ]; then
+            echo "$GPG_KEY" | gpg --batch --import || true
+            if [ -n "$GPG_PASSPHRASE" ]; then
+              echo "$GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --armor --detach-sign SHA256SUMS || true
+            else
+              gpg --batch --yes --armor --detach-sign SHA256SUMS || true
+            fi
+          fi
+
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
@@ -71,4 +90,11 @@ jobs:
         with:
           name: pulse-release-apk
           path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload Checksums & GPG Signature
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulse-checksums-and-signatures
+          path: build-manifests/*
           if-no-files-found: error

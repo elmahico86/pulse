@@ -29,15 +29,14 @@ val hasReleaseSigningConfig = listOf(
 
 android {
     namespace = "com.kei.pulse"
-    // compileSdk 35 compiles against Android 15 APIs and modern platform annotations.
-    // targetSdk 34 is kept for rock-solid runtime compatibility with AYN Odin 2's Android 13 firmware (API 33)
-    // and to avoid premature Android 15 edge-to-edge forced layout or FGS 6-hour execution limits.
+    // compileSdk 35 & targetSdk 35 align fully with Android 15 (API 35) platform requirements.
+    // minSdk 31 preserves full compatibility with AYN Odin 2's Android 13 firmware (API 33).
     compileSdk = 35
 
     defaultConfig {
         applicationId = "com.kei.pulse"
         minSdk = 31
-        targetSdk = 34
+        targetSdk = 35
         versionCode = 303
         versionName = "1.19.6"
 

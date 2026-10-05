@@ -90,15 +90,16 @@ class ForegroundAppMonitorService : Service() {
     private val transitionMutex = Mutex()
     private val container by lazy { AppContainer(this) }
     private val fanController = FanController()
-    private val fanCurveController = FanCurveController()
-    private val fanTempController = FanTempController() // closed-loop temp-target PI (Smart Custom-fan mode)
-    private var customFanSupportedCache: Boolean? = null // null = not yet probed (Odin-only node check)
-    @Volatile private var customFanRunning = false
-    private var fanLoopJob: Job? = null // fast duty slew loop (drives the Custom curve smoothly)
-    private var smoothedFanTempC: Float? = null // EMA of the SoC temp so curve targeting ignores ±1°C noise
-    // IDLE-ON-SMART gate (global Custom fan only): engage fan_mode=6 only when active cooling is needed, else
-    // leave the fan on vendor Smart so a dead PULSE can't strand the duty loud. See [CustomFanGate].
-    private var customFanGate = CustomFanState()
+    private val fanSessionCoordinator by lazy {
+        FanSessionCoordinator(
+            fanController = fanController,
+            socModelProvider = { container.repository.socModel() },
+            showToast = ::showToast,
+            isSwitchNoticesEnabled = { container.perAppConfigStorage.switchNotices.first() },
+        )
+    }
+    private val brightnessVolumeController by lazy { BrightnessVolumeController(this) }
+    private val gameplaySessionTracker = GameplaySessionTracker()
     private val refreshRateController = RefreshRateController()
     private val governorController = GovernorController()
     private val telemetryReader = TelemetryReader()
@@ -432,32 +433,18 @@ class ForegroundAppMonitorService : Service() {
      *  Two separate commands per the per-node convention (never compound PServer writes); the slider's
      *  telemetry reconcile is the read-back. */
     private fun applyBrightnessPercent(percent: Int) {
-        val v = (percent.coerceIn(0, 100) * 255 / 100).coerceIn(1, 255)
-        com.kei.pulse.root.RootSupport.runRootCommand("settings put system screen_brightness_mode 0")
-        com.kei.pulse.root.RootSupport.runRootCommand("settings put system screen_brightness $v")
+        brightnessVolumeController.applyBrightnessPercent(percent)
     }
 
-    /** Apply media volume (0..100) via AudioManager (no root needed). */
     private fun applyVolumePercent(percent: Int) {
-        val am = getSystemService<AudioManager>() ?: return
-        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        if (max > 0) am.setStreamVolume(AudioManager.STREAM_MUSIC, percent.coerceIn(0, 100) * max / 100, 0)
+        brightnessVolumeController.applyVolumePercent(percent)
     }
 
-    /** Current screen brightness as 0..100 (manual value), for the System slider; null if unreadable. */
-    private fun readBrightnessPercent(): Int? = try {
-        val v = android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS)
-        (v * 100 / 255).coerceIn(0, 100)
-    } catch (e: Exception) { // noqa: BLE001 — Settings read can throw SettingNotFoundException; just show "unknown"
-        null
-    }
+    private fun readBrightnessPercent(): Int? =
+        brightnessVolumeController.readBrightnessPercent()
 
-    /** Current media volume as 0..100, for the System slider; null if unreadable. */
-    private fun readVolumePercent(): Int? {
-        val am = getSystemService<AudioManager>() ?: return null
-        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        return if (max > 0) (am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max).coerceIn(0, 100) else null
-    }
+    private fun readVolumePercent(): Int? =
+        brightnessVolumeController.readVolumePercent()
 
     private fun ensureComboWatcher(settings: AppSettings, active: Boolean) {
         val combo = settings.quickAccessCombo
@@ -518,11 +505,6 @@ class ForegroundAppMonitorService : Service() {
     // Full-battery energy (Wh) for the overlay's "LEFT" estimate. Constant, so it's cached on the first
     // successful read; a null (transient PServer-not-ready) just retries next poll rather than latching dead.
     private var overlayCapacityWh: Float? = null
-    // Overlay session timer: accumulates foreground play time for the current bound game and
-    // resumes (does not reset) when you minimize and return; only a different game resets it.
-    private var sessionPackage: String? = null
-    private var sessionAccumulatedMs: Long = 0L
-    private var sessionResumeAt: Long = 0L
     @Volatile private var overlayLocked = true
     private var pollJob: Job? = null
     private var lastForeground: String? = null
@@ -534,16 +516,6 @@ class ForegroundAppMonitorService : Service() {
     // (including the prime scaling_min) are released back to stock when the binding leaves.
     @Volatile private var boundReassertFreqs: Map<Int, Int> = emptyMap()
     private var boundReassertTick = 0
-    // Vendor QS-tile coexistence: armed when the managed fan changes, so the override notice fires once per value.
-    @Volatile private var fanOverrideNotified = false
-    @Volatile private var lastManagedFan: Int? = null
-    // FanArbiter release latch: PULSE normalizes the fan ONCE on a managed→unmanaged edge, then goes hands-off.
-    // Starts TRUE (= never-managed) so a fan PULSE wasn't managing is never touched — a user's deliberate system
-    // tile choice, or a vendor whose boot default isn't Smart, must not be "corrected" at service start.
-    @Volatile private var fanReleasedToVendor = true
-    // DIAG (fan investigation): dedupe the per-tick fan-decision log so a steady state logs once, not every poll.
-    @Volatile private var lastFanDecisionLog: String? = null
-    @Volatile private var lastDriftLogMs = 0L // throttle the fast-loop "vendor re-pinned the duty" diagnostic
     private var ticksSincePersist = 0
     private var lastActiveLoadPercent = 0 // max(cpu,gpu) load from the last tick — gates per-app draw tracking
     // The TelemetrySnapshot tick() read THIS iteration, shared with the draw-tracker + RGB so they don't re-read
@@ -622,7 +594,7 @@ class ForegroundAppMonitorService : Service() {
         }
         // Safety net: if Custom was driving (vendor left in manual passthrough), hand the fan back to the Smart
         // auto-curve off-main so a teardown can't strand it in manual mode with no vendor thermal regulation.
-        if (customFanRunning) {
+        if (fanSessionCoordinator.customFanRunning) {
             Thread { runCatching { fanController.setMode(FanController.SMART) } }.start()
         }
         if (memoryTunedForEmulator) {
@@ -867,147 +839,34 @@ class ForegroundAppMonitorService : Service() {
      * AutoTDP's per-tick cap re-assert already overrides the vendor `cpu_init`, and RGB has its own re-assert.
      */
     /** DIAG (fan investigation): log a fan-decision line only when it changes, so a steady state logs once. */
-    private fun fanLog(msg: String) {
-        if (msg != lastFanDecisionLog) {
-            lastFanDecisionLog = msg
-            android.util.Log.d("PulseFan", msg)
-        }
-    }
+    private fun fanLog(msg: String) = fanSessionCoordinator.fanLog(msg)
 
-    /**
-     * Drive the Custom fan (closed-loop PI when "Hold Target Temp" is on, else the manual spline) for this
-     * tick. Returns true if it ran (device exposes the gpio5_pwm2 node). Used as the normal global Custom mode
-     * AND during AutoTDP when the user's fan mode is Custom: AutoTDP's thermal ceiling cools via CLOCKS, so the
-     * fan PI (targeting a temp ≥ the ceiling) sees the chip below its target and idles ⇒ quiet, vs. the vendor
-     * Smart curve that ramps hard at the same temp.
-     */
-    private suspend fun runCustomFan(settings: AppSettings): Boolean {
-        if (!isCustomFanSupported()) return false
-        val t = tickTelemetry ?: telemetryReader.read(ensurePolicies())
-        fanCurveController.slewPerSecond = settings.fanResponseStep
-        // Smooth the SoC temp (EMA) before targeting so ±1–2°C sensor noise doesn't wiggle the duty.
-        val rawTemp = maxOf(t.cpuTempC ?: 0, t.gpuTempC ?: 0)
-        val sm = smoothedFanTempC?.let { it * 0.6f + rawTemp * 0.4f } ?: rawTemp.toFloat()
-        smoothedFanTempC = sm
-
-        // The fan's wanted duty % for this temp (PI when "Hold Target Temp", else the spline curve). During
-        // AutoTDP, cascade the fan BELOW the clock-trim ceiling so it spins up first (buys GPU clocks on a hot
-        // AAA game) instead of the clocks throttling while the fan idles. Otherwise the user's target.
-        val effectiveCurve = settings.fanCurve.shiftedBy(settings.fanBias)
-        val targetPercent: Int = if (settings.fanSmartEnabled) {
-            val targetC = if (autoTdpPackage != null)
-                AutoTuneController.autoTdpFanTargetC(settings.fanTargetTempC, autoTune.thermalCeilingC())
-            else settings.fanTargetTempC
-            fanTempController.update(sm.roundToInt(), targetC, POLL_INTERVAL_MS / 1000.0)
-        } else {
-            effectiveCurve.percentFor(sm.roundToInt())
-        }
-
-        // IDLE-ON-SMART (global Custom fan only — NOT during AutoTDP, where the chip is under game load and the
-        // fan↔clock cascade wants the fan ready). In manual passthrough (fan_mode=6) the vendor stops
-        // regulating, so a dead PULSE strands the duty at the vendor's ~50% reset (loud). At idle the loop only
-        // wants the floor, where vendor Smart is just as quiet AND death-safe — so hand it to Smart; engage
-        // Custom the instant active cooling is needed (target above the floor). See [CustomFanGate].
-        if (autoTdpPackage == null) {
-            customFanGate = CustomFanGate.next(customFanGate, sm.roundToInt(), targetPercent, FanCurve.MIN_PERCENT)
-            if (!customFanGate.active) {
-                if (customFanRunning) {
-                    stopCustomFan(restoreVendor = true) // stop driving + hand the fan back to vendor Smart
-                } else if (fanController.readMode() != FanController.SMART) {
-                    // Fresh/idle and the fan is NOT on Smart (e.g. a stranded fan_mode=6 from a prior kill) —
-                    // restore Smart so the fan is quiet and vendor-regulated.
-                    serviceScope.launch(Dispatchers.IO) { fanController.setMode(FanController.SMART) }
-                }
-                lastManagedFan = FanController.SMART
-                fanLog("CUSTOM idle → vendor Smart (target=$targetPercent floor=${FanCurve.MIN_PERCENT} temp=${sm.roundToInt()} idle=${customFanGate.idleTicks})")
-                return true
-            }
-        }
-
-        // Active cooling: drive the Custom fan. Writing fan_mode=6 RESETS the Odin's duty to a ~50% mode-init
-        // default, so pin our current intended duty in the SAME command (read-first → only on drift).
-        val intendedDuty = FanCurve.percentToDuty(fanCurveController.appliedPercent, fanCurveController.period)
-        fanController.ensureManualMode(intendedDuty)
-        if (settings.fanSmartEnabled) {
-            fanCurveController.setTargetPercent(targetPercent)
-        } else {
-            fanCurveController.curve = effectiveCurve
-            fanCurveController.setTarget(sm.roundToInt())
-        }
-        customFanRunning = true
-        ensureFanReassertLoop()
-        lastManagedFan = FanController.CUSTOM
-        fanLog("CUSTOM fan running (autoTdp=${autoTdpPackage != null} smart=${settings.fanSmartEnabled} temp=${sm.roundToInt()} applied=${fanCurveController.appliedPercent}% target=$targetPercent)")
-        return true
-    }
+    private suspend fun runCustomFan(settings: AppSettings): Boolean =
+        fanSessionCoordinator.runCustomFan(
+            settings = settings,
+            telemetry = tickTelemetry ?: telemetryReader.read(ensurePolicies()),
+            autoTdpActive = autoTdpPackage != null,
+            autoTuneThermalCeilingC = autoTune.thermalCeilingC(),
+            serviceScope = serviceScope,
+        )
 
     private suspend fun reassertManagedFan(settings: AppSettings) {
-        // Autocalibrate is sweeping the duty node directly — stand down so we don't fight its writes.
-        if (FanCurveController.externalControlActive) return
-        val autoActive = autoTdpPackage != null
-        val boundFan = boundConfig?.fanMode
-        // ONLY the GLOBAL Fan card arms the release edge. A bound per-app fan must NOT (P5): its hand-back is
-        // owned by the game-exit restoreSnapshot, which restores the user's PRE-GAME mode — an armed edge would
-        // then "normalize" that restored mode to Smart one tick later, stomping the restore (e.g. an ambient
-        // vendor-tile Sport). AutoTDP likewise restores via snapshot. The edge stays as the safety net for a
-        // future global-fan "release" option (no UI path writes managedFanMode=null today).
-        if (settings.managedFanMode != null) fanReleasedToVendor = false
-        // The DECISION lives in the pure, truth-table-tested FanArbiter (the imperative version's release path
-        // silently assumed the fan was already at the vendor default — turning the Fan card OFF after managing
-        // a vendor mode left that mode stuck forever). This is the thin executor.
-        val action = FanArbiter.decide(
-            autoTdpActive = autoActive,
-            boundFanMode = boundFan,
-            managedFanMode = settings.managedFanMode,
-            customFanSupported = isCustomFanSupported(),
-            releaseLatched = fanReleasedToVendor,
-            releaseMode = DeviceProfiles.forSoc(container.repository.socModel()).fanReleaseMode,
-            readLiveMode = { fanController.readMode() },
+        fanSessionCoordinator.reassertManagedFan(
+            settings = settings,
+            autoTdpActive = autoTdpPackage != null,
+            boundFanMode = boundConfig?.fanMode,
+            telemetry = tickTelemetry ?: telemetryReader.read(ensurePolicies()),
+            autoTuneThermalCeilingC = autoTune.thermalCeilingC(),
+            serviceScope = serviceScope,
         )
-        fanLog("arbiter=$action auto=$autoActive bound=$boundFan managed=${settings.managedFanMode} latched=$fanReleasedToVendor")
-        when (action) {
-            is FanAction.RunCustomLoop -> {
-                // Custom fan (all 3 devices expose gpio5_pwm2): manual passthrough + PULSE drives the duty.
-                // If the node vanished at runtime, never sit on a phantom Custom mode — fall back to Smart.
-                if (!runCustomFan(settings)) {
-                    stopCustomFan()
-                    fanController.setMode(FanController.SMART)
-                }
-            }
-            is FanAction.SetVendorMode -> {
-                stopCustomFan()
-                if (action.mode != lastManagedFan) { lastManagedFan = action.mode; fanOverrideNotified = false } // re-arm on change
-                android.util.Log.d("PulseFan", "fan_mode drifted, want=${action.mode} — re-applying")
-                fanController.setMode(action.mode)
-                if (!fanOverrideNotified && container.perAppConfigStorage.switchNotices.first()) {
-                    fanOverrideNotified = true
-                    showToast("PULSE · system Fan tile changed the fan — re-applied ${FanController.labelFor(action.mode)}")
-                }
-            }
-            is FanAction.ReleaseToVendor -> {
-                // Managed→unmanaged edge with the fan left on a PULSE-managed mode (or Custom's manual
-                // passthrough): hand it to the device's release mode ONCE, then stay hands-off (latch).
-                stopCustomFan()
-                lastManagedFan = null
-                fanReleasedToVendor = true
-                android.util.Log.d("PulseFan", "release edge — normalizing fan to ${FanController.labelFor(action.mode)}")
-                fanController.setMode(action.mode)
-            }
-            FanAction.None -> {
-                // Held / AutoTDP-owns / latched / unreadable: make sure no stale Custom loop keeps driving the
-                // duty, and latch a completed release. On the unmanaged path, restoreVendor keeps the old safety
-                // net: even if the mode read failed, a running Custom loop still hands the fan back to Smart
-                // (never stranded in manual passthrough with no vendor thermal regulation).
-                if (!autoActive && boundFan == null && settings.managedFanMode == null) {
-                    stopCustomFan(restoreVendor = true)
-                    lastManagedFan = null
-                    fanReleasedToVendor = true
-                } else {
-                    stopCustomFan()
-                }
-            }
-        }
     }
+
+    private fun stopCustomFan(restoreVendor: Boolean = false) {
+        fanSessionCoordinator.stopCustomFan(restoreVendor = restoreVendor, serviceScope = serviceScope)
+    }
+
+    private suspend fun isCustomFanSupported(): Boolean =
+        fanSessionCoordinator.isCustomFanSupported()
 
     /**
      * Stop driving the custom fan curve (if running). Pass [restoreVendor] = true when NO other fan mode is
@@ -1037,8 +896,8 @@ class ForegroundAppMonitorService : Service() {
         // surface is ~nil today (runRootCommand is Result.getOrNull, the fan write is on its own scope), so
         // this is belt-and-suspenders; CancellationException still propagates so serviceScope.cancel() stops
         // the loop. Fan is first (a stranded fan_mode=6 is the only dangerous strand), combo disarm last.
-        val fanReleased = customFanRunning
-        guardedOneShot("fan release") { if (customFanRunning) stopCustomFan(restoreVendor = true) }
+        val fanReleased = fanSessionCoordinator.customFanRunning
+        guardedOneShot("fan release") { if (fanSessionCoordinator.customFanRunning) stopCustomFan(restoreVendor = true) }
         guardedOneShot("rgb dark") { if (settings.rgbMode != RgbMode.OFF) rgbController.setColor(0, 0, 0) } // self-gated
         val autoPaused = autoTdpPackage != null
         guardedOneShot("autotdp pause") { if (autoPaused) autoTune.pauseForScreenOff(ensurePolicies()) }
@@ -1060,78 +919,6 @@ class ForegroundAppMonitorService : Service() {
         }
     }
 
-    private fun stopCustomFan(restoreVendor: Boolean = false) {
-        customFanGate = CustomFanState() // re-arm the idle-on-Smart gate for the next Custom session
-        if (customFanRunning) {
-            customFanRunning = false
-            fanLoopJob?.cancel()
-            fanLoopJob = null
-            fanCurveController.reset()
-            fanTempController.reset() // clear the PI integral so a new session starts clean
-            smoothedFanTempC = null // re-seed the temp EMA on the next Custom session
-            if (restoreVendor) {
-                serviceScope.launch(Dispatchers.IO) { fanController.setMode(FanController.SMART) }
-            }
-        }
-    }
-
-    /**
-     * Start (once) the fast (~300ms) loop that SLEWS the fan duty toward the target the telemetry tick set,
-     * in small steps so the fan ramps smoothly and quietly. Each pass also RECONCILES against the live duty
-     * node: the Odin vendor re-pins the duty (to ~50%) the instant you leave a game to the home screen even in
-     * manual passthrough, and catching it here — not at the ~1s poll — shrinks the audible rev window to one
-     * [FAN_SLEW_MS] pass. The reconcile is a no-op where nothing re-pins (RP6/Thor), so it never adds writes
-     * there. The loop self-exits when [customFanRunning] clears; [serviceScope] cancellation tears it down too.
-     */
-    private fun ensureFanReassertLoop() {
-        if (fanLoopJob?.isActive == true) return
-        fanLoopJob = serviceScope.launch {
-            var sinceSlewMs = 0L
-            while (customFanRunning) {
-                try {
-                    // Pause everything while autocalibrate drives the duty directly (avoids a write race).
-                    if (!FanCurveController.externalControlActive) {
-                        // Re-check the live duty every FAN_RECHECK_MS. The Odin vendor slams the duty to ~50% on
-                        // game foreground-transitions even in manual passthrough (firmware game-detection we can't
-                        // disable); catch it and re-pin OUR value immediately so the rev is inaudible.
-                        val live = FanCurveController.readDutyFromDevice()
-                        if (fanCurveController.reconcileActualDuty(live)) {
-                            fanCurveController.reassertCurrentDuty()
-                            val now = android.os.SystemClock.elapsedRealtime()
-                            if (now - lastDriftLogMs > 800) {
-                                lastDriftLogMs = now
-                                android.util.Log.d("PulseFan", "fast-loop drift: node=$live fan_mode=${fanController.readMode()} re-pinned=${fanCurveController.appliedPercent}%")
-                            }
-                        }
-                        // Advance the smooth ramp on its own slower cadence so the fan-response-step tuning is
-                        // unchanged by the faster duty re-check above.
-                        sinceSlewMs += FAN_RECHECK_MS
-                        if (sinceSlewMs >= FAN_SLEW_MS) {
-                            fanCurveController.slew(sinceSlewMs)
-                            sinceSlewMs = 0L
-                        }
-                    }
-                } catch (c: kotlinx.coroutines.CancellationException) {
-                    throw c // never swallow cancellation — the loop must stop when the scope is cancelled
-                } catch (t: Throwable) {
-                    android.util.Log.e("PulseFan", "fan reassert loop iteration failed", t)
-                }
-                delay(FAN_RECHECK_MS)
-            }
-        }
-    }
-
-    /** Lazily probe once whether this device exposes the writable custom-fan PWM node; cache the period. */
-    private suspend fun isCustomFanSupported(): Boolean {
-        customFanSupportedCache?.let { return it }
-        val ok = FanController.customFanAvailable()
-        if (ok) {
-            fanCurveController.period =
-                FanCurveController.readPeriodFromDevice() ?: FanCurveController.DEFAULT_PERIOD
-        }
-        customFanSupportedCache = ok
-        return ok
-    }
 
     /**
      * Bug 9: a per-app Custom-profile or power-tier binding applies its CPU/GPU caps once on entry, but the
@@ -1667,23 +1454,11 @@ class ForegroundAppMonitorService : Service() {
     }
 
     // ── Overlay session timer (accumulates foreground play time; resumes on return) ──
-    private fun startOrResumeSession(pkg: String) {
-        if (sessionPackage != pkg) {
-            sessionPackage = pkg
-            sessionAccumulatedMs = 0L
-        }
-        sessionResumeAt = System.currentTimeMillis()
-    }
+    private fun startOrResumeSession(pkg: String) = gameplaySessionTracker.startOrResume(pkg)
 
-    private fun pauseSession() {
-        if (sessionResumeAt > 0L) {
-            sessionAccumulatedMs += System.currentTimeMillis() - sessionResumeAt
-            sessionResumeAt = 0L
-        }
-    }
+    private fun pauseSession() = gameplaySessionTracker.pause()
 
-    private fun sessionElapsedMs(): Long =
-        sessionAccumulatedMs + if (sessionResumeAt > 0L) System.currentTimeMillis() - sessionResumeAt else 0L
+    private fun sessionElapsedMs(): Long = gameplaySessionTracker.elapsedMs()
 
     /**
      * Overlay power readout: on battery, an EMA-smoothed measured system draw (kills the per-sample
