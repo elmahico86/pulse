@@ -91,13 +91,12 @@ android {
     lint {
         // Quiet non-actionable advisories so lintDebug stays clean and meaningful:
         //  - dependency/SDK/Gradle "newer version available" — deps are deliberately pinned for stability
-        //  - OldTargetApi — targetSdk 34 is intentional (see CLAUDE.md)
         //  - ObsoleteSdkInt — harmless dead version guards under minSdk 31
         //  - UseKtx (style) / DataExtractionRules (allowBackup=true is intentional)
         // Real-bug checks (UnusedResources, SetWorldReadable, DefaultLocale, …) stay ON.
         disable += setOf(
             "GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion",
-            "OldTargetApi", "ObsoleteSdkInt", "UseKtx", "DataExtractionRules",
+            "ObsoleteSdkInt", "UseKtx", "DataExtractionRules",
         )
     }
 
