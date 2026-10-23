@@ -5,6 +5,11 @@ import com.kei.pulse.root.RootSupport
 import kotlin.math.pow
 
 private fun cat(path: String): String? {
+    val direct = runCatching {
+        java.io.File(path).takeIf { it.exists() }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
+    if (direct != null) return direct
+
     val escaped = path.replace("'", "'\\''")
     return RootSupport.runRootCommand("cat '$escaped' 2>/dev/null")?.trim()?.takeIf { it.isNotEmpty() }
 }

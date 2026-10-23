@@ -1150,7 +1150,7 @@ class AutoTuneController(
         const val GPU_MIN_PERCENT = 40 // responsive gaming floor (keeps ramp headroom)
         private const val GPU_IDLE_MIN_PERCENT = 15 // sustained-idle GPU (media): harvest to its true min (~160 MHz)
         private const val GPU_IDLE_BUSY = 10 // gpuBusy% at/under which the 3D GPU counts as idle
-        private const val GPU_IDLE_TICKS = 8 // sustained idle steps (~16 s) before dropping to the idle floor
+        private const val GPU_IDLE_TICKS = 24 // sustained idle steps (~12 s @ 500ms) before dropping to the idle floor
         private const val CPU_STEP = 5
         private const val GPU_STEP = 5
         private const val TARGET_HYST_HI = 1.08f // trim only above target × this (deadband upper)
@@ -1171,9 +1171,9 @@ class AutoTuneController(
         private const val RAISE_RESPONSE_FRAC = 0.02f // fps rise (vs fps) for a clock-probe to count as helping
         private const val RAISE_RESPONSE_FPS = 1.5f // …with this absolute floor so low-fps jitter isn't "help"
         private const val FPS_REGRET_FRAC = 0.05f // fps dropping ≥5% after a trim means it cost frames → undo
-        private const val RAISE_STALL_REPROBE_TICKS = 30 // re-probe content-capped domains ~every 60s
+        private const val RAISE_STALL_REPROBE_TICKS = 90 // re-probe content-capped domains ~every 45s (500ms polling)
         private const val RAISE_STALL_CONFIRM = 3 // consecutive no-response probes before a domain is content-capped
-        private const val FLOOR_DECAY_TICKS = 30 // relax a learned per-domain floor a notch ~every 60s
+        private const val FLOOR_DECAY_TICKS = 90 // relax a learned per-domain floor a notch ~every 45s (500ms polling)
         private const val JANK_TOL = 2f // extra ≥33 ms hitches/window that mean a trim hurt pacing
         private const val RECOVER_FLOOR_FPS = 20f
         private const val LOCK_JANK = 3f // jankEma at/above which frame pacing counts as rough (recovery trigger)
@@ -1191,7 +1191,7 @@ class AutoTuneController(
         private const val HARD_THERMAL_C = 90 // absolute trip — trim anything (incl the floored prime); above any bias ceiling
         private const val THERMAL_SOFT_C = 80 // warm (below the hard 85 trip): stop raising a non-bottleneck
         // domain to pre-empt the throttle, instead of pumping heat in chasing an fps the clocks can't reach
-        private const val REPROBE_TICKS = 8 // re-test trimming roughly every ~16s (step runs ~2s)
+        private const val REPROBE_TICKS = 24 // re-test trimming roughly every ~12s (500ms polling)
         private const val STEADY_TICKS = 2 // continuous rendering required before trimming for power
         private const val FPS_ALPHA = 0.6f
         private const val JANK_ALPHA = 0.5f
@@ -1223,6 +1223,7 @@ class AutoTuneController(
                     capFreqs(policies, caps),
                     isReset = false,
                     lowerMinPolicyIds = setOfNotNull(primePolicyId(policies)),
+                    isAutoTdp = true,
                 ),
             )
         }
@@ -1242,6 +1243,7 @@ class AutoTuneController(
                     freqs,
                     isReset = false,
                     lowerMinPolicyIds = setOfNotNull(primePolicyId(policies)),
+                    isAutoTdp = true,
                 ),
             )
         }

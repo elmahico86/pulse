@@ -37,7 +37,7 @@ class FanSessionCoordinator(
     private val isSwitchNoticesEnabled: suspend () -> Boolean = { false },
 ) {
     companion object {
-        const val FAN_RECHECK_MS = 60L
+        const val FAN_RECHECK_MS = 120L
         const val FAN_SLEW_MS = 300L
         const val POLL_INTERVAL_MS = 500L
     }

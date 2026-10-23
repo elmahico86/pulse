@@ -8,6 +8,11 @@ class PServerSysfsReader(
 ) : PrivilegedSysfsReader {
 
     override fun readText(path: String): String? {
+        val direct = runCatching {
+            java.io.File(path).takeIf { it.exists() }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+        if (direct != null) return direct
+
         val escapedPath = path.replace("'", "'\\''")
         return RootSupport.runRootCommand(
             command = "cat '$escapedPath' 2>/dev/null",

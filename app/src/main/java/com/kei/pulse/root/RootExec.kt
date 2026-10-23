@@ -12,6 +12,9 @@ class RootExec {
     var pServerAvailable: Boolean = false
         private set
 
+    val isAlive: Boolean
+        get() = binder != null && binder.isBinderAlive
+
     init {
         binder = runCatching {
             val serviceManager = Class.forName("android.os.ServiceManager")
@@ -23,13 +26,16 @@ class RootExec {
     }
 
     fun executeAsRoot(cmd: String): Result<String?> {
-        if (binder == null) return Result.failure(IllegalStateException("PServer not available"))
+        val currentBinder = binder
+        if (currentBinder == null || !currentBinder.isBinderAlive) {
+            return Result.failure(IllegalStateException("PServer not available or dead"))
+        }
 
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         return try {
             data.writeStringArray(arrayOf(cmd, "1"))
-            binder.transact(0, data, reply, 0)
+            currentBinder.transact(0, data, reply, 0)
             Result.success(decodeReply(reply))
         } catch (throwable: Throwable) {
             Result.failure(throwable)

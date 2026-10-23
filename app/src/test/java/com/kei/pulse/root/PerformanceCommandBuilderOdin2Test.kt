@@ -69,8 +69,8 @@ class PerformanceCommandBuilderOdin2Test {
     )
 
     @Test
-    fun clampsCortexX3Policy7To2016000OnApply() {
-        val script = builder.buildApplyScript(
+    fun clampsCortexX3Policy7To2016000WhenLimitedOrAutoTdp() {
+        val scriptLimited = builder.buildApplyScript(
             policies = sm8550Policies,
             selectedValues = mapOf(
                 0 to 2_016_000,
@@ -79,11 +79,61 @@ class PerformanceCommandBuilderOdin2Test {
                 7 to 3_187_200, // requested max 3.19 GHz
             ),
             isReset = false,
+            limitPrimeBoost = true,
         )
         // Must clamp policy7 to 2016000
-        assertTrue(script.contains("echo 2016000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
-        assertFalse("Must not allow 3187200 on policy7", script.contains("echo 3187200 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
-        assertTrue(script.contains("chmod 444 /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
+        assertTrue(scriptLimited.contains("echo 2016000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
+        assertFalse("Must not allow 3187200 on policy7", scriptLimited.contains("echo 3187200 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
+        assertTrue(scriptLimited.contains("chmod 444 /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
+
+        val scriptAutoTdp = builder.buildApplyScript(
+            policies = sm8550Policies,
+            selectedValues = mapOf(7 to 3_187_200),
+            isReset = false,
+            isAutoTdp = true,
+        )
+        assertTrue(scriptAutoTdp.contains("echo 2016000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
+    }
+
+    @Test
+    fun allowsFullPrimeBoostWhenNotLimitedAndNotAutoTdp() {
+        val scriptUnlocked = builder.buildApplyScript(
+            policies = sm8550Policies,
+            selectedValues = mapOf(
+                7 to 3_187_200,
+            ),
+            isReset = false,
+            limitPrimeBoost = false,
+            isAutoTdp = false,
+        )
+        // Must allow requested 3.187 GHz when prime boost is not limited
+        assertTrue(scriptUnlocked.contains("echo 3187200 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
+        assertFalse(scriptUnlocked.contains("echo 2016000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
+    }
+
+    @Test
+    fun neverClampsNonSm8550DevicesEvenWithPolicy7() {
+        val nonSm8550Policies = listOf(
+            CpuPolicyInfo(
+                id = 7,
+                policyPath = "/sys/devices/system/cpu/cpufreq/policy7",
+                scalingMaxPath = "/sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq",
+                currentMaxFreq = 3_000_000,
+                selectableMaxFreq = 3_000_000,
+                observedMaxFreq = 3_000_000,
+                minFreq = 500_000,
+                supportedFrequencies = listOf(500_000, 3_000_000),
+            ),
+        )
+        val script = builder.buildApplyScript(
+            policies = nonSm8550Policies,
+            selectedValues = mapOf(7 to 3_000_000),
+            isReset = false,
+            limitPrimeBoost = true,
+            isAutoTdp = true,
+        )
+        assertTrue("Non-SM8550 devices must not be clamped", script.contains("echo 3000000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
+        assertFalse(script.contains("echo 2016000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
     }
 
     @Test

@@ -1821,11 +1821,9 @@ class ForegroundAppMonitorService : Service() {
         private const val CHANNEL_ID = "per_app_profile_monitoring"
         private const val NOTIFICATION_ID = 32
         // Diagnostic AutoTDP logging (adb logcat -s PulseAutoTdp) — on while verifying on-device.
-        private const val AUTO_DEBUG = true
+        // Diagnostic AutoTDP logging (adb logcat -s PulseAutoTdp) — active only in debug builds.
+        private val AUTO_DEBUG = com.kei.pulse.BuildConfig.DEBUG
         private const val POLL_INTERVAL_MS = 500L
-        private const val FAN_SLEW_MS = 300L // smooth-ramp cadence: small steps → smooth & quiet
-        private const val FAN_RECHECK_MS = 120L // duty re-check cadence: catch the vendor's game-transition
-        // 50% reset fast enough that the re-pin is inaudible (decoupled from the slower ramp above)
         private const val EVENT_WINDOW_MS = 10_000L
         // Per-app draw is only counted above this load — idle/menu (≈1-2%) is frozen out so it can't poison
         // the average; real play (CPU/GPU load ~15-50%) clears it easily.

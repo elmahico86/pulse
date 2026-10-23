@@ -16,9 +16,30 @@ object RootSupport {
     // itself, so there is no re-entrancy.
     private val pServerLock = ReentrantLock()
 
+    @Volatile
+    private var cachedRootExec: RootExec? = null
+
+    private fun getOrConnectExec(): RootExec {
+        val cached = cachedRootExec
+        if (cached != null && cached.isAlive) {
+            return cached
+        }
+        val newExec = RootExec()
+        cachedRootExec = newExec
+        return newExec
+    }
+
     fun runRootCommand(command: String): String? {
         return pServerLock.withLock {
-            RootExec().executeAsRoot(command).getOrNull()
+            var exec = getOrConnectExec()
+            var res = exec.executeAsRoot(command)
+            if (res.isFailure && !exec.isAlive) {
+                // If binder died, re-resolve ServiceManager once and retry
+                cachedRootExec = null
+                exec = getOrConnectExec()
+                res = exec.executeAsRoot(command)
+            }
+            res.getOrNull()
         }
     }
 
