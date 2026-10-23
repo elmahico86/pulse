@@ -1,14 +1,13 @@
 <div align="center">
 
-# P.U.L.S.E.
+# P.U.L.S.E. — AYN Odin 2 Edition
 
-### Performance Utility for Load and System Efficiency
+### Performance Utility for Load and System Efficiency (`com.kei.pulse.odin2`)
 
-*A no-root performance tuner for handheld gaming devices — give your handheld a brain.*
+*A no-root performance tuner for handheld gaming devices — engineered and optimized for AYN Odin 2 (`SM8550-AB` / `kalama`).*
 
-![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/keiretrogaming/pulse/total)
-![GitHub Release](https://img.shields.io/github/v/release/keiretrogaming/pulse)
-![Android](https://img.shields.io/badge/Android-12%2B-3DDC84?logo=android&logoColor=white)
+![Version](https://img.shields.io/badge/version-1.0.0--odin2-00E5FF)
+![Android](https://img.shields.io/badge/Android-12%2B%20(Target%20SDK%2035)-3DDC84?logo=android&logoColor=white)
 ![No root required](https://img.shields.io/badge/root-not%20required-brightgreen)
 ![License](https://img.shields.io/badge/license-GPL%20v2.0-blue)
 
@@ -152,7 +151,7 @@ Save, edit, delete, reorder, import, and export profiles. Reapply-on-boot, sleep
 
 ## Install and first run
 
-1. **Download the latest APK** from the [Releases](https://github.com/keiretrogaming/pulse/releases) page and install it (you may need to allow "install from unknown sources").
+1. **Download the latest APK** from this repository's [Releases / Actions](https://github.com/elmahico86/pulse) page and install it (its distinct application ID `com.kei.pulse.odin2` allows side-by-side installation with upstream PULSE if desired).
 2. **Grant two permissions** the first time PULSE asks:
    - **Usage Access** — so PULSE can tell which game is in the foreground (for per-app profiles and AutoTDP).
    - **Display over other apps** — so the OSD overlay can draw over games.

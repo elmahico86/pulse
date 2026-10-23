@@ -15,9 +15,12 @@ import org.junit.Test
 class DeviceProfilesTest {
 
     @Test
-    fun `soc resolution maps the three known devices and falls back conservatively`() {
+    fun `soc resolution maps the known devices and falls back conservatively`() {
         assertEquals(DeviceProfiles.ODIN3, DeviceProfiles.forSoc("CQ8725S"))
         assertEquals(DeviceProfiles.ODIN3, DeviceProfiles.forSoc(" cq8725s ")) // trims + case-insensitive
+        assertEquals(DeviceProfiles.ODIN2, DeviceProfiles.forSoc("SM8550"))
+        assertEquals(DeviceProfiles.ODIN2, DeviceProfiles.forSoc("SM8550-AB"))
+        assertEquals(DeviceProfiles.ODIN2, DeviceProfiles.forSoc("kalama"))
         assertEquals(DeviceProfiles.SD8GEN2, DeviceProfiles.forSoc("QCS8550"))
         assertEquals(DeviceProfiles.UNKNOWN, DeviceProfiles.forSoc(null))
         assertEquals(DeviceProfiles.UNKNOWN, DeviceProfiles.forSoc("SM8650"))

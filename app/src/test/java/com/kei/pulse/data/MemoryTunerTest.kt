@@ -31,11 +31,12 @@ class MemoryTunerTest {
     }
 
     @Test
-    fun scriptFor8GbBaseTunesSwappinessVfsAndDropCaches() {
+    fun scriptFor8GbBaseTunesVfsPressureAndCompactsMemoryWithoutDropCaches() {
         val script = MemoryTuner.buildTuneScript(isBase8Gb = true)
-        assertTrue(script.contains("echo 80 > /proc/sys/vm/swappiness"))
         assertTrue(script.contains("echo 50 > /proc/sys/vm/vfs_cache_pressure"))
-        assertTrue(script.contains("echo 3 > /proc/sys/vm/drop_caches"))
+        assertTrue(script.contains("echo 1 > /proc/sys/vm/compact_memory"))
+        assertFalse(script.contains("swappiness"))
+        assertFalse(script.contains("drop_caches"))
     }
 
     @Test
@@ -47,10 +48,27 @@ class MemoryTunerTest {
     }
 
     @Test
-    fun restoreScriptRevertsToKernelDefaults() {
-        val script = MemoryTuner.buildRestoreScript()
-        assertTrue(script.contains("echo 60 > /proc/sys/vm/swappiness"))
-        assertTrue(script.contains("echo 100 > /proc/sys/vm/vfs_cache_pressure"))
+    fun applyAndRestoreSnapshotsOriginalKernelVmValues() {
+        val executedCommands = mutableListOf<String>()
+        val tuner = MemoryTuner(
+            runCommand = { cmd ->
+                executedCommands.add(cmd)
+                when {
+                    cmd.contains("cat /proc/sys/vm/swappiness") -> "100\n"
+                    cmd.contains("cat /proc/sys/vm/vfs_cache_pressure") -> "120\n"
+                    else -> ""
+                }
+            },
+        )
+
+        tuner.applyMemoryTuning(isBase8Gb = true)
+        assertTrue(executedCommands.any { it == "echo 50 > /proc/sys/vm/vfs_cache_pressure; echo 1 > /proc/sys/vm/compact_memory" })
+
+        tuner.restoreMemoryTuning()
+        assertEquals(
+            "echo 100 > /proc/sys/vm/swappiness; echo 120 > /proc/sys/vm/vfs_cache_pressure",
+            executedCommands.last(),
+        )
     }
 
     @Test
@@ -99,7 +117,11 @@ class MemoryTunerTest {
         val tuner = MemoryTuner(
             runCommand = { cmd ->
                 executedCommands.add(cmd)
-                null
+                when {
+                    cmd.contains("cat /proc/sys/vm/swappiness") -> "60"
+                    cmd.contains("cat /proc/sys/vm/vfs_cache_pressure") -> "100"
+                    else -> null
+                }
             },
             memInfoReader = { _ -> mockMeminfo },
         )
@@ -117,10 +139,9 @@ class MemoryTunerTest {
         assertFalse("16GB model is not Base", tuner.isBaseModel8Gb())
 
         // Verify command execution
-        tuner.applyMemoryTuning(isBase8Gb = true)
+        tuner.applyMemoryTuning(isBase8Gb = false)
         tuner.restoreMemoryTuning()
-        assertEquals(2, executedCommands.size)
-        assertTrue(executedCommands[0].contains("swappiness"))
-        assertTrue(executedCommands[1].contains("swappiness"))
+        assertTrue(executedCommands.any { it.contains("echo 10 > /proc/sys/vm/swappiness") })
+        assertTrue(executedCommands.last().contains("echo 60 > /proc/sys/vm/swappiness"))
     }
 }

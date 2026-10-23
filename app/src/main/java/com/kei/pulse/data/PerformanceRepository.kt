@@ -347,6 +347,7 @@ class PerformanceRepository(
             appliedDisplayProfileId = appliedDisplayProfileId,
             persistNormalState = true,
             persistAsCustom = persistAsCustom,
+            limitPrimeBoost = limitPrimeBoost,
         )
     }
 

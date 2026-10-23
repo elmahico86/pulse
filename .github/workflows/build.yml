@@ -70,12 +70,13 @@ jobs:
           cd ../../../../build-manifests
           cat SHA256SUMS
           if [ -n "$GPG_KEY" ]; then
-            echo "$GPG_KEY" | gpg --batch --import || true
+            echo "$GPG_KEY" | gpg --batch --import
             if [ -n "$GPG_PASSPHRASE" ]; then
-              echo "$GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --armor --detach-sign SHA256SUMS || true
+              echo "$GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --armor --detach-sign SHA256SUMS
             else
-              gpg --batch --yes --armor --detach-sign SHA256SUMS || true
+              gpg --batch --yes --armor --detach-sign SHA256SUMS
             fi
+            test -f SHA256SUMS.asc
           fi
 
       - name: Upload Debug APK

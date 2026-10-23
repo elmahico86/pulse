@@ -7,13 +7,11 @@ import kotlin.concurrent.withLock
 
 object RootSupport {
 
-    // Process-wide serialization of PServer access. The binder cannot service overlapping
-    // transacts reliably, and several callers (per-app watcher apply, telemetry poll, tile,
-    // sleep monitor) hit it concurrently. Every PServer path — cat() reads and the
-    // runGeneratedScript apply pipeline — funnels through runRootCommand, so locking here
-    // serializes all of them at command granularity. Each command is short and all callers
-    // run on Dispatchers.IO, so a blocking lock is fine. runGeneratedScript does not lock
-    // itself, so there is no re-entrancy.
+    // Process-wide serialization of PServer access and script staging. The binder cannot service
+    // overlapping transacts reliably, and several callers (per-app watcher apply, telemetry poll,
+    // tile, sleep monitor) hit it concurrently. Every PServer path — cat() reads and the
+    // runGeneratedScript apply pipeline — funnels through pServerLock, serializing both script
+    // file staging and binder execution across all Dispatchers.IO callers.
     private val pServerLock = ReentrantLock()
 
     @Volatile
@@ -52,17 +50,19 @@ object RootSupport {
         scriptName: String,
         scriptContents: String,
     ): String? {
-        val scriptDir = File(context.filesDir, "root-scripts")
-        if (!scriptDir.exists()) {
-            scriptDir.mkdirs()
+        return pServerLock.withLock {
+            val scriptDir = File(context.filesDir, "root-scripts")
+            if (!scriptDir.exists()) {
+                scriptDir.mkdirs()
+            }
+
+            val scriptFile = File(scriptDir, scriptName)
+            scriptFile.writeText(scriptContents)
+            scriptFile.setReadable(true, false)
+            scriptFile.setExecutable(true, false)
+
+            val command = "sh ${scriptFile.absolutePath}"
+            runRootCommand(command)
         }
-
-        val scriptFile = File(scriptDir, scriptName)
-        scriptFile.writeText(scriptContents)
-        scriptFile.setReadable(true, false)
-        scriptFile.setExecutable(true, false)
-
-        val command = "sh ${scriptFile.absolutePath}"
-        return runRootCommand(command)
     }
 }

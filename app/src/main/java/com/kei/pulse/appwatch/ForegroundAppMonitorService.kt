@@ -488,8 +488,14 @@ class ForegroundAppMonitorService : Service() {
             container.settingsStorage.settings.collect { quickAccess.updateSettings(it) }
         }
     }
-    private val rgbController by lazy { RgbController(applicationContext) }
-    private var rgbOn = false
+    private val rgbCoordinator by lazy { RgbCoordinator(applicationContext) }
+    private val memoryTuningCoordinator by lazy {
+        MemoryTuningCoordinator(
+            memoryTuner = container.memoryTuner,
+            socModelProvider = { container.repository.socModel() },
+            policiesProvider = ::ensurePolicies,
+        )
+    }
     private var overlayPolicies: List<CpuPolicyInfo> = emptyList()
     private var overlaySoc: String? = null
     private var overlayProfileLabel: String = ""
@@ -531,9 +537,6 @@ class ForegroundAppMonitorService : Service() {
 
     // ── AutoTDP: dynamic CPU→GPU clock trimming that holds the game's refresh-rate FPS ──
     private val autoTune = AutoTuneController()
-    private val cpuFloorController = com.kei.pulse.data.CpuFloorController()
-    private var memoryTunedForEmulator = false
-    private var complexEmulatorFloorApplied = false
     private var autoTdpPackage: String? = null
     private var autoTdpTick = 0
     private var autoTdpLogTick = 0
@@ -597,14 +600,7 @@ class ForegroundAppMonitorService : Service() {
         if (fanSessionCoordinator.customFanRunning) {
             Thread { runCatching { fanController.setMode(FanController.SMART) } }.start()
         }
-        if (memoryTunedForEmulator) {
-            Thread { runCatching { com.kei.pulse.data.MemoryTuner.restoreMemoryTuning() } }.start()
-            memoryTunedForEmulator = false
-        }
-        if (complexEmulatorFloorApplied && overlayPolicies.isNotEmpty()) {
-            Thread { runCatching { cpuFloorController.setFloor(overlayPolicies, 0) } }.start()
-            complexEmulatorFloorApplied = false
-        }
+        memoryTuningCoordinator.onDestroyAsync(overlayPolicies)
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -898,7 +894,7 @@ class ForegroundAppMonitorService : Service() {
         // the loop. Fan is first (a stranded fan_mode=6 is the only dangerous strand), combo disarm last.
         val fanReleased = fanSessionCoordinator.customFanRunning
         guardedOneShot("fan release") { if (fanSessionCoordinator.customFanRunning) stopCustomFan(restoreVendor = true) }
-        guardedOneShot("rgb dark") { if (settings.rgbMode != RgbMode.OFF) rgbController.setColor(0, 0, 0) } // self-gated
+        guardedOneShot("rgb dark") { rgbCoordinator.darkenForSleep(settings) } // self-gated
         val autoPaused = autoTdpPackage != null
         guardedOneShot("autotdp pause") { if (autoPaused) autoTune.pauseForScreenOff(ensurePolicies()) }
         guardedOneShot("combo disarm") { ensureComboWatcher(settings, active = false) }
@@ -963,32 +959,8 @@ class ForegroundAppMonitorService : Service() {
      * such LED, so it never touches that device. Reads telemetry only when a live (battery/heat) mode needs it.
      */
     private suspend fun updateRgb(settings: AppSettings) {
-        try {
-            if (settings.rgbMode == RgbMode.OFF || !rgbController.available()) {
-                if (rgbOn) { rgbController.off(); rgbOn = false }
-                return
-            }
-            when (settings.rgbMode) {
-                RgbMode.MANUAL -> rgbController.setManual(
-                    settings.rgbManualLeftColor, settings.rgbManualLeftBrightness,
-                    settings.rgbManualRightColor, settings.rgbManualRightBrightness,
-                )
-                RgbMode.BATTERY -> {
-                    // Reuse tick()'s snapshot when it read this tick; else a direct read (RGB-only, no overlay/AutoTDP).
-                    val pct = (tickTelemetry ?: telemetryReader.read(ensurePolicies())).batteryPercent ?: 100
-                    val c = RgbController.batteryColor(pct)
-                    rgbController.setColor(c.first, c.second, c.third)
-                }
-                RgbMode.HEAT -> {
-                    val t = tickTelemetry ?: telemetryReader.read(ensurePolicies())
-                    val c = RgbController.heatColor(maxOf(t.cpuTempC ?: 0, t.gpuTempC ?: 0))
-                    rgbController.setColor(c.first, c.second, c.third)
-                }
-                RgbMode.OFF -> return
-            }
-            rgbOn = true
-        } catch (t: Throwable) {
-            android.util.Log.e("PulseRgb", "rgb update failed", t)
+        rgbCoordinator.updateRgb(settings) {
+            tickTelemetry ?: telemetryReader.read(ensurePolicies())
         }
     }
 
@@ -1198,6 +1170,11 @@ class ForegroundAppMonitorService : Service() {
         // Odin-only watt cap + prime-walled settle. The SD 8 Gen 2 (Thor/RP6) has a scaling prime + different
         // chassis, so it just chases the target there (the thermal ceiling stays as the universal backstop).
         autoTune.wattCapAndSettleEnabled = AutoTuneController.appliesOdinPowerTuning(soc)
+        autoTune.primeCeilingKHz = if (settings.primeCoreBoostLimited && AutoTuneController.appliesOdinPowerTuning(soc)) {
+            com.kei.pulse.root.PerformanceCommandBuilder.CORTEX_X3_MAX_FREQ_KHZ
+        } else {
+            null
+        }
         // Enforce the target. Use the Game Mode fps cap (panel held at max refresh, 120 Hz, for latency) only
         // when the SoC honors it AND the target evenly divides 120 — 30/40/60/120 cap cleanly. 90 can't be
         // frame-paced at 120 Hz (floors to 60), and the 8 Gen 2 (Thor/RP6) doesn't honor the cap at all; both
@@ -1583,23 +1560,7 @@ class ForegroundAppMonitorService : Service() {
                     // Release any prior AutoTDP session first (e.g. switching directly between apps).
                     stopAutoTdp()
                     clearBoundReassert() // drop any prior Custom/tier cap-hold + its locks before re-binding
-                    if (memoryTunedForEmulator) {
-                        com.kei.pulse.data.MemoryTuner.restoreMemoryTuning()
-                        memoryTunedForEmulator = false
-                    }
-                    if (complexEmulatorFloorApplied) {
-                        cpuFloorController.setFloor(ensurePolicies(), 0)
-                        complexEmulatorFloorApplied = false
-                    }
-                    if (com.kei.pulse.data.MemoryTuner.isHighMemoryEmulator(foreground)) {
-                        val isBase8Gb = com.kei.pulse.data.MemoryTuner.isBaseModel8Gb()
-                        com.kei.pulse.data.MemoryTuner.applyMemoryTuning(isBase8Gb)
-                        memoryTunedForEmulator = true
-                    }
-                    if (com.kei.pulse.data.MemoryTuner.isComplexEmulator(foreground)) {
-                        cpuFloorController.setFloor(ensurePolicies(), 40)
-                        complexEmulatorFloorApplied = true
-                    }
+                    memoryTuningCoordinator.onAppEnter(foreground)
                     val firstEntry = boundPackage == null
                     when {
                         config != null && PerAppConfig.isAuto(config.profileBinding) ->
@@ -1631,14 +1592,7 @@ class ForegroundAppMonitorService : Service() {
                     // Left the bound app for a neutral one (PULSE itself or the home screen), so the
                     // tuner always shows (and edits) the general OS state, never a game's.
                     val wasExplicit = boundConfig != null
-                    if (memoryTunedForEmulator) {
-                        com.kei.pulse.data.MemoryTuner.restoreMemoryTuning()
-                        memoryTunedForEmulator = false
-                    }
-                    if (complexEmulatorFloorApplied) {
-                        cpuFloorController.setFloor(ensurePolicies(), 0)
-                        complexEmulatorFloorApplied = false
-                    }
+                    memoryTuningCoordinator.onAppExit()
                     persistMeasuredDraw() // final draw stats write for the session
                     pauseSession() // accrue play time; resumes if the user returns to this game
                     stopAutoTdp() // reopen clocks before restoring the pre-game snapshot

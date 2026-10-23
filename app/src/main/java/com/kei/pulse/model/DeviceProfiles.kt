@@ -44,13 +44,13 @@ object DeviceProfiles {
         appliesOdinPowerTuning = true,
     )
 
-    /** AYN Odin 2 — Snapdragon 8 Gen 2 (`SM8550` / `SM8550-AB` / `kalama`), Adreno 740, 60 Hz panel (30/50/60). */
+    /** AYN Odin 2 — Snapdragon 8 Gen 2 (`SM8550` / `SM8550-AB` / `kalama`), Adreno 740, 60 Hz panel (30/60 exact divisors; PAL 50 handled via AutoTDP cap-lock). */
     val ODIN2 = DeviceProfile(
         name = "AYN Odin 2 (SD 8 Gen 2)",
         fanReleaseMode = FanController.SMART,
         primeIsVendorFloored = false,
         honorsGameModeFpsCap = false,
-        fpsTargetOptions = listOf(30, 50, 60),
+        fpsTargetOptions = listOf(30, 60),
         appliesOdinPowerTuning = true,
     )
 

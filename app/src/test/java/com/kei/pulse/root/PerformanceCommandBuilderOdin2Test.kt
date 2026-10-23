@@ -69,7 +69,7 @@ class PerformanceCommandBuilderOdin2Test {
     )
 
     @Test
-    fun clampsCortexX3Policy7To2016000WhenLimitedOrAutoTdp() {
+    fun clampsCortexX3Policy7To2016000WhenLimitPrimeBoostEnabled() {
         val scriptLimited = builder.buildApplyScript(
             policies = sm8550Policies,
             selectedValues = mapOf(
@@ -85,18 +85,10 @@ class PerformanceCommandBuilderOdin2Test {
         assertTrue(scriptLimited.contains("echo 2016000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
         assertFalse("Must not allow 3187200 on policy7", scriptLimited.contains("echo 3187200 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
         assertTrue(scriptLimited.contains("chmod 444 /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
-
-        val scriptAutoTdp = builder.buildApplyScript(
-            policies = sm8550Policies,
-            selectedValues = mapOf(7 to 3_187_200),
-            isReset = false,
-            isAutoTdp = true,
-        )
-        assertTrue(scriptAutoTdp.contains("echo 2016000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
     }
 
     @Test
-    fun allowsFullPrimeBoostWhenNotLimitedAndNotAutoTdp() {
+    fun allowsExactPrimeBoostWhenNotLimited() {
         val scriptUnlocked = builder.buildApplyScript(
             policies = sm8550Policies,
             selectedValues = mapOf(
@@ -104,11 +96,22 @@ class PerformanceCommandBuilderOdin2Test {
             ),
             isReset = false,
             limitPrimeBoost = false,
-            isAutoTdp = false,
         )
         // Must allow requested 3.187 GHz when prime boost is not limited
         assertTrue(scriptUnlocked.contains("echo 3187200 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
         assertFalse(scriptUnlocked.contains("echo 2016000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
+
+        // Manual per-app Balanced tier (e.g. 2_803_200 kHz) must be written unchanged
+        val scriptBalanced = builder.buildApplyScript(
+            policies = sm8550Policies,
+            selectedValues = mapOf(
+                7 to 2_803_200,
+            ),
+            isReset = false,
+            limitPrimeBoost = false,
+        )
+        assertTrue(scriptBalanced.contains("echo 2803200 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
+        assertFalse(scriptBalanced.contains("echo 2016000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
     }
 
     @Test
@@ -130,10 +133,13 @@ class PerformanceCommandBuilderOdin2Test {
             selectedValues = mapOf(7 to 3_000_000),
             isReset = false,
             limitPrimeBoost = true,
-            isAutoTdp = true,
         )
         assertTrue("Non-SM8550 devices must not be clamped", script.contains("echo 3000000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
         assertFalse(script.contains("echo 2016000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
+
+        // Authoritative socModelProvider for a different SoC overrides topology fallback
+        val otherSocBuilder = PerformanceCommandBuilder(socModelProvider = { "CQ8725S" })
+        assertFalse(otherSocBuilder.isSm8550(sm8550Policies))
     }
 
     @Test
@@ -144,6 +150,7 @@ class PerformanceCommandBuilderOdin2Test {
                 7 to 3_187_200,
             ),
             isReset = true,
+            limitPrimeBoost = true,
         )
         // Reset must restore full frequency and 644 permissions
         assertTrue(script.contains("echo 3187200 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
@@ -151,12 +158,14 @@ class PerformanceCommandBuilderOdin2Test {
     }
 
     @Test
-    fun decouplesAdreno740ScalingFromCpuLoad() {
+    fun locksGpuMinAndMaxPowerLevelsReadOnly() {
         val script = builder.buildApplyScript(
             policies = sm8550Policies,
             selectedValues = mapOf(CpuPolicyInfo.GPU_POLICY_ID to 520_000),
             isReset = false,
         )
-        assertTrue(script.contains("echo 0 > /sys/class/kgsl/kgsl-3d0/devfreq/adrenoboost"))
+        assertTrue(script.contains("echo 5 > /sys/class/kgsl/kgsl-3d0/min_pwrlevel"))
+        assertTrue(script.contains("echo 1 > /sys/class/kgsl/kgsl-3d0/max_pwrlevel"))
+        assertTrue(script.contains("chmod 444 /sys/class/kgsl/kgsl-3d0/max_pwrlevel"))
     }
 }

@@ -34,11 +34,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.kei.pulse"
+        applicationId = "com.kei.pulse.odin2"
         minSdk = 31
         targetSdk = 35
         versionCode = 303
-        versionName = "1.19.6"
+        versionName = "1.0.0-odin2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -67,11 +67,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            if (hasReleaseSigningConfig) {
-                signingConfig = signingConfigs.getByName("release")
-            } else {
-                signingConfig = signingConfigs.getByName("debug")
-            }
+            signingConfig = if (hasReleaseSigningConfig) signingConfigs.getByName("release") else null
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

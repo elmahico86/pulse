@@ -48,8 +48,8 @@ class DisplayController {
         /** Target FPS options for high-refresh panels (>= 115 Hz, e.g. 120 Hz). */
         val TARGETS_HIGH_REFRESH = listOf(30, 40, 60, 120)
 
-        /** Target FPS options for standard 60 Hz panels (40 and 45 are excluded to avoid judder). */
-        val TARGETS_60HZ = listOf(30, 50, 60)
+        /** Target FPS options for standard 60 Hz panels (exact integer divisors only; PAL 50 FPS is handled via volatile cap-lock under 60 FPS target). */
+        val TARGETS_60HZ = listOf(30, 60)
 
         @Volatile
         var cachedRefreshRate: Float = 60f
@@ -57,7 +57,7 @@ class DisplayController {
         /**
          * Resolves supported FPS targets for a given refresh rate:
          * - >= 115 Hz: [30, 40, 60, 120]
-         * - Standard 60 Hz (< 115 Hz): [30, 50, 60]
+         * - Standard 60 Hz (< 115 Hz): [30, 60]
          */
         fun fpsTargetsForRefreshRate(refreshRate: Float): List<Int> =
             if (refreshRate >= 115f) TARGETS_HIGH_REFRESH else TARGETS_60HZ

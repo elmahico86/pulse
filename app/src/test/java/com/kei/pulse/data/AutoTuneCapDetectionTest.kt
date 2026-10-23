@@ -178,4 +178,52 @@ class AutoTuneCapDetectionTest {
         assertTrue("Engine cap lock should detect 50 FPS PAL even when starting at max clocks", c.isEngineCapDetected)
         assertEquals(50, c.effectiveTargetFps)
     }
+
+    @Test
+    fun vsyncDropTo30UnderGpuSaturationDoesNotLockCap() {
+        val c = newController(60)
+        repeat(5) { c.feed(60f, gpuBusy = 60) }
+        repeat(10) { c.feed(30.0f, gpuBusy = 95) }
+        assertFalse("GPU-saturated 30 fps is a bottleneck, not an engine cap", c.isEngineCapDetected)
+        assertEquals(60, c.effectiveTargetFps)
+    }
+
+    @Test
+    fun capLockIsClearedOnSustainedRenderGap() {
+        val c = newController(60)
+        repeat(AutoTuneController.CAP_LOCK_MIN_TICKS) { c.feed(50.0f, gpuBusy = 40) }
+        assertTrue(c.isEngineCapDetected)
+        repeat(4) { c.step(policies, fps = null, jankFrames = null, drawW = null, cpuTempC = 50, gpuTempC = 50) }
+        assertFalse("Sustained render gap (new ROM) must clear cap lock", c.isEngineCapDetected)
+        assertEquals(60, c.effectiveTargetFps)
+    }
+
+    @Test
+    fun capLockIsReprobedAfterTimeout() {
+        val c = newController(60)
+        repeat(AutoTuneController.CAP_LOCK_MIN_TICKS) { c.feed(30.0f, gpuBusy = 40) }
+        assertTrue(c.isEngineCapDetected)
+        repeat(AutoTuneController.CAP_REPROBE_TICKS) { c.feed(30.0f, gpuBusy = 40) }
+        assertFalse("Cap lock must periodically re-probe to check if cap was temporary", c.isEngineCapDetected)
+    }
+
+    @Test
+    fun primeCeilingKHzBoundsPrimeCapPercentWithoutPhantomRaises() {
+        val c = newController(60).apply {
+            primeCeilingKHz = 2_016_000 // ~63% of 3_187_200 kHz
+        }
+        // First step clamps prime to 63%
+        c.feed(60f)
+        assertEquals(63, c.capFor(7))
+
+        // Trim prime down
+        repeat(4) { c.feed(65f) }
+        assertTrue(c.capFor(7) < 63)
+
+        // Raise back up via normal probe-climb and stall recovery: must stop at 63%, never exceeding primeCeilingKHz
+        repeat(6) { stepIdx -> c.feed(30f + stepIdx * 4f, cpuBusy = 90) }
+        assertEquals(63, c.capFor(7))
+        repeat(5) { c.feed(10f, cpuBusy = 90) } // stall recovery (raiseAll) also respects primeCeilingKHz
+        assertEquals(63, c.capFor(7))
+    }
 }

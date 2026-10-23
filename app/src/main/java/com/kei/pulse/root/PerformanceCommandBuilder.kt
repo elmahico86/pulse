@@ -7,20 +7,20 @@ class PerformanceCommandBuilder(
 ) {
 
     /**
-     * Identifies if the target policies belong to Qualcomm Snapdragon 8 Gen 2 (SM8550),
+     * Identifies if the target policies belong to Qualcomm Snapdragon 8 Gen 2 (SM8550 / QCS8550),
      * which features policy0 (3x A510), policy3 (2x A710), policy5 (2x A715), policy7 (1x Cortex-X3).
      */
     fun isSm8550(policies: List<CpuPolicyInfo>): Boolean {
         val model = socModelProvider()?.trim()?.uppercase()
-        if (model != null && (model == "SM8550" || model == "SM8550-AB" || model == "KALAMA")) return true
+        if (!model.isNullOrEmpty()) {
+            return model == "SM8550" || model == "SM8550-AB" || model == "KALAMA" || model == "QCS8550"
+        }
         val cpuIds = policies.filterNot { it.isGpu }.map { it.id }.toSet()
-        return cpuIds.containsAll(
-            setOf(
-                SM8550_LITTLE_POLICY_ID,
-                SM8550_MID_EFF_POLICY_ID,
-                SM8550_MID_PERF_POLICY_ID,
-                SM8550_PRIME_POLICY_ID,
-            ),
+        return cpuIds == setOf(
+            SM8550_LITTLE_POLICY_ID,
+            SM8550_MID_EFF_POLICY_ID,
+            SM8550_MID_PERF_POLICY_ID,
+            SM8550_PRIME_POLICY_ID,
         )
     }
 
@@ -33,10 +33,9 @@ class PerformanceCommandBuilder(
      *   stomps the *perf* cluster's `scaling_max` back up. So AutoTDP passes ONLY the prime here: prime min
      *   drops (prime can be capped) while the perf cluster's min is left alone (its cap keeps biting). On
      *   reset, pass every CPU id (writable `644`) to hand min control back to the HAL and clear stale locks.
-     * @param limitPrimeBoost When true, or when [isAutoTdp] is true on SM8550, clamps the Prime Core
-     *   (Cortex-X3) to [CORTEX_X3_MAX_FREQ_KHZ] (~2.016 GHz) to prevent entering the steep voltage wall.
-     *   If false and not in AutoTDP, manual AAA/Max or Custom profiles can freely scale up to the stock ceiling.
-     * @param isAutoTdp Set to true when called by the AutoTDP closed-loop governor.
+     * @param limitPrimeBoost When true on SM8550, clamps the Prime Core (Cortex-X3) to
+     *   [CORTEX_X3_MAX_FREQ_KHZ] (~2.016 GHz) to prevent entering the steep voltage wall.
+     *   When false, manual profiles and AutoTDP write the exact requested frequency for each cluster.
      */
     fun buildApplyScript(
         policies: List<CpuPolicyInfo>,
@@ -44,7 +43,6 @@ class PerformanceCommandBuilder(
         isReset: Boolean,
         lowerMinPolicyIds: Set<Int> = emptySet(),
         limitPrimeBoost: Boolean = false,
-        isAutoTdp: Boolean = false,
     ): String {
         val lines = mutableListOf<String>()
         val targetMode = if (isReset) "644" else "444"
@@ -53,7 +51,7 @@ class PerformanceCommandBuilder(
         policies.forEach { policy ->
             val value = selectedValues[policy.id] ?: return@forEach
             if (policy.isGpu) {
-                appendGpuLevel(lines, policy, value, isSm8550Device)
+                appendGpuLevel(lines, policy, value)
             } else {
                 // Never echo a non-positive frequency to a CPU freq node — the kernel rejects it / the result
                 // is undefined. A 0/negative value here means malformed detection (or a reset/uninstall edge);
@@ -66,11 +64,11 @@ class PerformanceCommandBuilder(
                 val shouldClampPrime = isSm8550Device &&
                     policy.id == SM8550_PRIME_POLICY_ID &&
                     !isReset &&
-                    (limitPrimeBoost || isAutoTdp) &&
+                    limitPrimeBoost &&
                     value > CORTEX_X3_MAX_FREQ_KHZ
 
                 val finalValue = if (shouldClampPrime) {
-                    lines += "# Limita il Cortex-X3 al punto ottimale di tensione/frequenza (punto di efficienza a ~2.016 GHz)"
+                    lines += "# Clamp Cortex-X3 to its optimal efficiency voltage/frequency knee (~2.016 GHz)"
                     CORTEX_X3_MAX_FREQ_KHZ.toLong()
                 } else {
                     value.toLong()
@@ -96,13 +94,7 @@ class PerformanceCommandBuilder(
         lines: MutableList<String>,
         policy: CpuPolicyInfo,
         valueKHz: Int,
-        isSm8550: Boolean = false,
     ) {
-        if (isSm8550) {
-            // Disaccoppiamento scaling Adreno 740 da carico CPU
-            lines += "if [ -f /sys/class/kgsl/kgsl-3d0/devfreq/adrenoboost ]; then echo 0 > /sys/class/kgsl/kgsl-3d0/devfreq/adrenoboost; fi"
-        }
-
         val maxLevel = gpuPowerLevelFor(policy, valueKHz)
         val slowestLevel = (policy.supportedFrequencies.size - 1).coerceAtLeast(maxLevel)
         val minPath = "${policy.policyPath}/min_pwrlevel"

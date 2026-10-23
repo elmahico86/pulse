@@ -72,9 +72,23 @@ class AutoTuneController(
 
     private var cap50Ticks = 0
     private var cap30Ticks = 0
+    private var capLockTicks = 0
     private var positiveStepAttempted = false
     private var hadReachedTarget = false
     private var dropStreak = 0
+
+    /**
+     * Optional ceiling (kHz) for the prime CPU cluster (e.g. [PerformanceCommandBuilder.CORTEX_X3_MAX_FREQ_KHZ]
+     * when "Limit prime core" is enabled). Expressed directly in [capPercent] via [maxPercentFor] so the
+     * closed-loop governor and [PowerModel] never perform phantom steps above the physical ceiling.
+     */
+    var primeCeilingKHz: Int? = null
+
+    private fun maxPercentFor(p: CpuPolicyInfo, primeId: Int?): Int {
+        val ceiling = primeCeilingKHz ?: return 100
+        if (p.isGpu || p.id != primeId || p.selectableMaxFreq <= 0) return 100
+        return (ceiling * 100 / p.selectableMaxFreq).coerceIn(1, 100)
+    }
 
     /**
      * Resets the volatile in-session cap-detection state.
@@ -85,6 +99,7 @@ class AutoTuneController(
         effectiveFpsTarget = targetFps
         cap50Ticks = 0
         cap30Ticks = 0
+        capLockTicks = 0
         positiveStepAttempted = false
         hadReachedTarget = false
         dropStreak = 0
@@ -99,6 +114,7 @@ class AutoTuneController(
         effectiveFpsTarget = targetFps
         cap50Ticks = 0
         cap30Ticks = 0
+        capLockTicks = 0
         positiveStepAttempted = false
         hadReachedTarget = true
         dropStreak = 0
@@ -273,9 +289,10 @@ class AutoTuneController(
      */
     fun warmStart(policies: List<CpuPolicyInfo>, savedCaps: Map<Int, Int>) {
         if (savedCaps.isEmpty()) return
+        val primeId = primePolicyId(policies)
         for (p in policies) {
             val saved = savedCaps[p.id] ?: continue
-            capPercent[p.id] = saved.coerceIn(minFor(p), 100)
+            capPercent[p.id] = saved.coerceIn(minFor(p), maxPercentFor(p, primeId))
         }
         if (capPercent.isNotEmpty()) writeCaps(policies, caps)
     }
@@ -331,49 +348,22 @@ class AutoTuneController(
         }
         notRenderingStreak = 0
         steadyCount++
+        if (primeCeilingKHz != null) {
+            val primeId = primePolicyId(policies)
+            val primePolicy = policies.firstOrNull { !it.isGpu && it.id == primeId }
+            if (primePolicy != null) {
+                val maxPct = maxPercentFor(primePolicy, primeId)
+                if ((capPercent[primePolicy.id] ?: 100) > maxPct) {
+                    capPercent[primePolicy.id] = maxPct
+                }
+            }
+        }
         // Park gate: don't offline the prime until the game has actually settled into continuous play. A
         // load renders erratically — frames stall and stutter, which resets steadyCount above — so it can
         // never reach this run length; real gameplay (frame-capped or uncapped) sails past it. Latched for
         // the session so a mid-game stutter can't re-trigger the caution and block re-parking.
         if (steadyCount >= PARK_SETTLE_TICKS) sessionSettled = true
         fpsEma = if (fpsEma <= 0f) fps else fpsEma * (1f - FPS_ALPHA) + fps * FPS_ALPHA
-
-        // Fast Uncap: Instant uncap if framerate exceeds threshold (PAL->NTSC > 51.5, 30->60 > 31.5)
-        if (engineCapDetected) {
-            val shouldUncap50 = effectiveFpsTarget == 50 && fps > 51.5f
-            val shouldUncap30 = effectiveFpsTarget == 30 && fps > 31.5f
-            if (shouldUncap50 || shouldUncap30) {
-                clearEngineCap()
-            }
-        }
-
-        // Engine Cap Lock: Detect when game is stably capped at 50 FPS (PAL) or 30 FPS for > 2s without gaining frames after a positive clock step
-        if (!engineCapDetected && targetFps > 0) {
-            if (targetFps >= 60 && fps in 49.6f..50.4f) {
-                cap50Ticks++
-                cap30Ticks = 0
-                if (cap50Ticks >= CAP_LOCK_MIN_TICKS && positiveStepAttempted) {
-                    engineCapDetected = true
-                    effectiveFpsTarget = 50
-                    cap50Ticks = 0
-                    dropStreak = 0
-                    hadReachedTarget = true
-                }
-            } else if (targetFps >= 40 && fps in 29.5f..30.4f) {
-                cap30Ticks++
-                cap50Ticks = 0
-                if (cap30Ticks >= CAP_LOCK_MIN_TICKS && positiveStepAttempted) {
-                    engineCapDetected = true
-                    effectiveFpsTarget = 30
-                    cap30Ticks = 0
-                    dropStreak = 0
-                    hadReachedTarget = true
-                }
-            } else {
-                cap50Ticks = 0
-                cap30Ticks = 0
-            }
-        }
 
         jankEma = jankEma * (1f - JANK_ALPHA) + (jankFrames ?: 0).toFloat() * JANK_ALPHA
         cpuPeakPct = cpuPeakPercent ?: -1
@@ -397,6 +387,48 @@ class AutoTuneController(
             Bottleneck.CPU
         } else {
             rawBottleneck
+        }
+
+        // Fast Uncap: Instant uncap if framerate exceeds threshold (PAL->NTSC > 51.5, 30->60 > 31.5)
+        // or periodic reprobe after CAP_REPROBE_TICKS (~30s at 500ms) to verify if the cap was temporary.
+        if (engineCapDetected) {
+            val shouldUncap50 = effectiveFpsTarget == 50 && fps > 51.5f
+            val shouldUncap30 = effectiveFpsTarget == 30 && fps > 31.5f
+            if (shouldUncap50 || shouldUncap30 || ++capLockTicks >= CAP_REPROBE_TICKS) {
+                clearEngineCap()
+            }
+        }
+
+        // Engine Cap Lock: Detect when game is stably capped at 50 FPS (PAL) or 30 FPS for > 2s
+        // without hardware saturation (rawBottleneck == NONE and GPU below settle threshold).
+        if (!engineCapDetected && targetFps > 0) {
+            val notSaturated = rawBottleneck == Bottleneck.NONE && (gpuBusyPercent ?: 0) < GPU_SETTLE_BUSY
+            if (targetFps >= 60 && fps in 49.6f..50.4f && notSaturated) {
+                cap50Ticks++
+                cap30Ticks = 0
+                if (cap50Ticks >= CAP_LOCK_MIN_TICKS && positiveStepAttempted) {
+                    engineCapDetected = true
+                    effectiveFpsTarget = 50
+                    cap50Ticks = 0
+                    capLockTicks = 0
+                    dropStreak = 0
+                    hadReachedTarget = true
+                }
+            } else if (targetFps >= 40 && fps in 29.5f..30.4f && notSaturated) {
+                cap30Ticks++
+                cap50Ticks = 0
+                if (cap30Ticks >= CAP_LOCK_MIN_TICKS && positiveStepAttempted) {
+                    engineCapDetected = true
+                    effectiveFpsTarget = 30
+                    cap30Ticks = 0
+                    capLockTicks = 0
+                    dropStreak = 0
+                    hadReachedTarget = true
+                }
+            } else {
+                cap50Ticks = 0
+                cap30Ticks = 0
+            }
         }
 
         // Idle-GPU floor: during media the 3D GPU sits idle (video decode is fixed-function, so gpuBusy≈0),
@@ -431,14 +463,6 @@ class AutoTuneController(
     }
 
     /**
-     * Offline the prime cores when they're clearly not the limiter and let perf + GPU do the fine
-     * frequency stepping. The prime can't be frequency-scaled below the vendor floor (~3.28 GHz) mid-game,
-     * so offlining is the *only* way to cut its power — park it when AutoTDP has harvested its cap to the
-     * floor, fps is holding the target, the prime cores themselves are idle, and it's cool/steady. This is
-     * NOT gated on battery: AutoTDP means efficiency regardless of power source (parking also sheds heat).
-     * Re-online the moment anything goes wrong; a cooldown after a park that hurt fps prevents flapping.
-     */
-    /**
      * The rendering-stopped safety block, shared by [step]'s not-rendering early return and the screen-off
      * pause ([pauseForScreenOff]). Safety: never hold the prime cores offline while nothing is rendering —
      * a prime parked just before rendering stopped (an in-emulator game switch, a load screen, a pause,
@@ -467,6 +491,7 @@ class AutoTuneController(
             sessionSettled = false
             parkCooldown = 0
             parkHurtCount = 0
+            clearEngineCap()
         }
     }
 
@@ -482,6 +507,14 @@ class AutoTuneController(
         onRenderingStopped(policies, sustained = true)
     }
 
+    /**
+     * Offline the prime cores when they're clearly not the limiter and let perf + GPU do the fine
+     * frequency stepping. The prime can't be frequency-scaled below the vendor floor (~3.28 GHz) mid-game,
+     * so offlining is the *only* way to cut its power — park it when AutoTDP has harvested its cap to the
+     * floor, fps is holding the target, the prime cores themselves are idle, and it's cool/steady. This is
+     * NOT gated on battery: AutoTDP means efficiency regardless of power source (parking also sheds heat).
+     * Re-online the moment anything goes wrong; a cooldown after a park that hurt fps prevents flapping.
+     */
     private fun handlePrimeParking(
         policies: List<CpuPolicyInfo>,
         fps: Float,
@@ -897,10 +930,12 @@ class AutoTuneController(
         ignoreEdges: Boolean,
         ignoreFloor: Boolean = false,
     ): Int? {
+        val primeId = primePolicyId(policies)
         for (p in trimOrder(policies)) {
             val protectedBottleneck = isBottleneck(p) && p.id !in raiseStalled
             if (!ignoreEdges && (p.id in edged || protectedBottleneck)) continue
-            val cur = capPercent[p.id] ?: 100
+            val maxPct = maxPercentFor(p, primeId)
+            val cur = (capPercent[p.id] ?: maxPct).coerceAtMost(maxPct)
             // [ignoreFloor] drops to the HARD min, bypassing the learned [domainFloor] — used when shedding
             // heat outranks the learned knee (the thermal guard / thermal-bound harvest). Otherwise the floors
             // pinned while chasing an unreachable target would block the safety trim (the Stray 91°C runaway).
@@ -915,19 +950,20 @@ class AutoTuneController(
 
     /** Raise the first still-capped policy, **bottleneck domain first**, skipping [skip] (stalled probes). */
     private fun raiseNext(policies: List<CpuPolicyInfo>, skip: Set<Int> = emptySet()): Int? {
+        val primeId = primePolicyId(policies)
         for (p in raiseOrder(policies)) {
             if (p.id in skip) continue
-            val cur = capPercent[p.id] ?: 100
-            // Adreno 740: prevent automatic scaling to 680+ MHz if GPU busy < 80%
-            if (wattCapAndSettleEnabled && p.isGpu && gpuBusyPct in 0 until 80 && p.selectableMaxFreq > 520_000) {
-                val nextCap = (cur + stepFor(p)).coerceAtMost(100)
-                val targetFreq = p.selectableMaxFreq * nextCap / 100
-                if (targetFreq > 520_000) {
+            val maxPct = maxPercentFor(p, primeId)
+            val cur = capPercent[p.id] ?: maxPct
+            // Adreno GPU: prevent automatic scaling above GPU_UNSATURATED_MAX_PERCENT (~520 MHz on Adreno 740) if GPU busy < GPU_SETTLE_BUSY
+            if (wattCapAndSettleEnabled && p.isGpu && gpuBusyPct in 0 until GPU_SETTLE_BUSY) {
+                val nextCap = (cur + stepFor(p)).coerceAtMost(maxPct)
+                if (nextCap > GPU_UNSATURATED_MAX_PERCENT) {
                     continue
                 }
             }
-            if (cur < 100) {
-                capPercent[p.id] = (cur + stepFor(p)).coerceAtMost(100)
+            if (cur < maxPct) {
+                capPercent[p.id] = (cur + stepFor(p)).coerceAtMost(maxPct)
                 return p.id
             }
         }
@@ -953,7 +989,8 @@ class AutoTuneController(
 
     private fun raiseOne(policies: List<CpuPolicyInfo>, id: Int) {
         val p = policies.firstOrNull { it.id == id } ?: return
-        capPercent[id] = ((capPercent[id] ?: 100) + stepFor(p)).coerceAtMost(100)
+        val maxPct = maxPercentFor(p, primePolicyId(policies))
+        capPercent[id] = ((capPercent[id] ?: maxPct) + stepFor(p)).coerceAtMost(maxPct)
     }
 
     /**
@@ -1015,9 +1052,11 @@ class AutoTuneController(
 
     private fun raiseAll(policies: List<CpuPolicyInfo>): Boolean {
         var changed = false
+        val primeId = primePolicyId(policies)
         for (p in policies) {
-            val cur = capPercent[p.id] ?: 100
-            val raised = (cur + stepFor(p)).coerceAtMost(100)
+            val maxPct = maxPercentFor(p, primeId)
+            val cur = capPercent[p.id] ?: maxPct
+            val raised = (cur + stepFor(p)).coerceAtMost(maxPct)
             if (raised != cur) {
                 capPercent[p.id] = raised
                 changed = true
@@ -1145,6 +1184,8 @@ class AutoTuneController(
         private const val PRIME_BOUND_CONFIRM = 3 // prime-bound below-target ticks before the settle latches on
         private const val PRIME_BOUND_RELEASE = 3 // reach-target/shift ticks before it releases (engage-fast/release-slow)
         const val CAP_LOCK_MIN_TICKS = 4 // ~2s at 500ms intervals for volatile cap lock
+        const val CAP_REPROBE_TICKS = 60 // ~30s at 500ms intervals before re-probing a locked 30/50 FPS cap
+        const val GPU_UNSATURATED_MAX_PERCENT = 76 // ~520 MHz on 680 MHz Adreno 740 when GPU busy < GPU_SETTLE_BUSY
 
         const val CPU_MIN_PERCENT = 35
         const val GPU_MIN_PERCENT = 40 // responsive gaming floor (keeps ramp headroom)
@@ -1223,7 +1264,6 @@ class AutoTuneController(
                     capFreqs(policies, caps),
                     isReset = false,
                     lowerMinPolicyIds = setOfNotNull(primePolicyId(policies)),
-                    isAutoTdp = true,
                 ),
             )
         }
@@ -1243,7 +1283,6 @@ class AutoTuneController(
                     freqs,
                     isReset = false,
                     lowerMinPolicyIds = setOfNotNull(primePolicyId(policies)),
-                    isAutoTdp = true,
                 ),
             )
         }

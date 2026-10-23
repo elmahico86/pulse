@@ -5,6 +5,7 @@ import com.kei.pulse.data.BundledProfileProvider
 import com.kei.pulse.data.CpuPolicyDetector
 import com.kei.pulse.data.GovernorController
 import com.kei.pulse.data.GpuFreqDetector
+import com.kei.pulse.data.MemoryTuner
 import com.kei.pulse.data.PerAppConfigStorage
 import com.kei.pulse.data.PerformanceRepository
 import com.kei.pulse.data.ProfileStorage
@@ -24,6 +25,14 @@ class AppContainer(context: Context) {
         PerAppConfigStorage(appContext)
     }
 
+    val memoryTuner: MemoryTuner by lazy {
+        MemoryTuner()
+    }
+
+    private val bundledProfileProvider: BundledProfileProvider by lazy {
+        BundledProfileProvider(appContext)
+    }
+
     val repository: PerformanceRepository by lazy {
         PerformanceRepository(
             detector = CpuPolicyDetector(
@@ -32,9 +41,11 @@ class AppContainer(context: Context) {
                     privilegedReader = PServerSysfsReader(appContext),
                 ),
             ),
-            bundledProfileProvider = BundledProfileProvider(appContext),
+            bundledProfileProvider = bundledProfileProvider,
             profileStorage = ProfileStorage(appContext),
-            commandBuilder = PerformanceCommandBuilder(),
+            commandBuilder = PerformanceCommandBuilder(
+                socModelProvider = { bundledProfileProvider.currentSocModel() },
+            ),
             rootCommandRunner = RootCommandRunner(appContext),
             governorController = GovernorController(),
         )

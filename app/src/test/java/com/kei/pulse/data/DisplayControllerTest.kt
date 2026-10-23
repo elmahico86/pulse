@@ -8,11 +8,12 @@ import org.junit.Test
 class DisplayControllerTest {
 
     @Test
-    fun standard60HzExposes30_50_60TargetsOnly() {
+    fun standard60HzExposes30_60ExactDivisorTargetsOnly() {
         val targets = DisplayController.fpsTargetsForRefreshRate(60f)
-        assertEquals(listOf(30, 50, 60), targets)
+        assertEquals(listOf(30, 60), targets)
         assertFalse("40 fps excluded on 60 Hz to prevent judder", targets.contains(40))
         assertFalse("45 fps excluded on 60 Hz to prevent judder", targets.contains(45))
+        assertFalse("50 fps excluded as manual target on 60 Hz (handled via AutoTDP cap-lock)", targets.contains(50))
         assertFalse("120 fps excluded on 60 Hz", targets.contains(120))
     }
 
@@ -31,7 +32,7 @@ class DisplayControllerTest {
     @Test
     fun cachedRefreshRateDefaultsTo60Hz() {
         DisplayController.cachedRefreshRate = 60f
-        assertEquals(listOf(30, 50, 60), DisplayController.getSupportedFpsTargets())
+        assertEquals(listOf(30, 60), DisplayController.getSupportedFpsTargets())
 
         DisplayController.cachedRefreshRate = 120f
         assertEquals(listOf(30, 40, 60, 120), DisplayController.getSupportedFpsTargets())
