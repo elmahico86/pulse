@@ -197,9 +197,9 @@ class TunerViewModel(
     private val _autoTdpFpsTarget = MutableStateFlow(60)
     val autoTdpFpsTarget: StateFlow<Int> = _autoTdpFpsTarget
 
-    /** AutoTDP FPS-target options resolved dynamically from the active display refresh rate. */
+    /** AutoTDP FPS-target options resolved from the device SoC and maximum supported display refresh rate. */
     val autoTdpFpsOptions: List<Int>
-        get() = com.kei.pulse.data.DisplayController.getSupportedFpsTargets()
+        get() = PerAppConfig.fpsTargetsFor(repository.socModel(), DisplayController.cachedRefreshRate)
 
     /** Whether to show per-mode watt caps on the AutoTDP chips — only the Odin enforces them. */
     val autoTdpShowWattCaps: Boolean =
@@ -308,9 +308,9 @@ class TunerViewModel(
             // Prime = the CPU policy with the highest max freq (same rule used everywhere; never policy-id).
             val prime = policies.filterNot { it.isGpu }.maxByOrNull { it.selectableMaxFreq }
                 ?: run { transientError.value = "No Prime core found"; return@launch }
-            val freqs = prime.supportedFrequencies
+            val profile = com.kei.pulse.model.DeviceProfiles.forSoc(repository.socModel())
             val targetKHz = if (limited) {
-                freqs.getOrNull(freqs.size - 2) ?: freqs.last()
+                profile.primeBoostLimitFreqKHz(prime)
             } else {
                 state.value.currentValues[prime.id] ?: prime.selectableMaxFreq
             }
@@ -663,8 +663,8 @@ class TunerViewModel(
             if (tuning.primeCoreBoostLimited && !tuning.powerTargetEnabled) {
                 val prime = policies.filterNot { it.isGpu }.maxByOrNull { it.selectableMaxFreq }
                 if (prime != null) {
-                    val freqs = prime.supportedFrequencies
-                    val target = freqs.getOrNull(freqs.size - 2) ?: freqs.last()
+                    val profile = com.kei.pulse.model.DeviceProfiles.forSoc(repository.socModel())
+                    val target = profile.primeBoostLimitFreqKHz(prime)
                     // Route the no-turbo cap through the proven path: it lowers the prime min + 444-locks it
                     // before writing the max, so the cap holds even if the no-turbo target ever drops below
                     // the daemon's pinned min (a raw max-only write would be rejected, max < min). Full policy

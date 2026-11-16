@@ -17,7 +17,7 @@ import java.io.File
  *     echo 10 > /proc/sys/vm/swappiness
  *   Inhibits unnecessary zRAM compression when ample physical RAM is available.
  *
- *Snapshots original kernel `swappiness` and `vfs_cache_pressure` values before tuning and restores
+ * Snapshots original kernel `swappiness` and `vfs_cache_pressure` values before tuning and restores
  * them when leaving the emulator session.
  */
 class MemoryTuner(
@@ -30,6 +30,13 @@ class MemoryTuner(
     private var cachedTotalMemKb: Long? = null
     private var savedSwappiness: Int? = null
     private var savedVfsPressure: Int? = null
+
+    fun currentSnapshot(): Pair<Int?, Int?> = savedSwappiness to savedVfsPressure
+
+    fun seedSnapshot(swappiness: Int?, vfsPressure: Int?) {
+        savedSwappiness = swappiness
+        savedVfsPressure = vfsPressure
+    }
 
     fun clearCache() {
         cachedTotalMemKb = null
@@ -53,18 +60,7 @@ class MemoryTuner(
 
     fun isBaseModel8Gb(totalMemKb: Long = readTotalMemKb()): Boolean = Companion.isBaseModel8Gb(totalMemKb)
 
-    private val customHighMemoryPackages = mutableSetOf<String>()
-
-    fun registerHighMemoryPackage(packageName: String) {
-        customHighMemoryPackages.add(packageName.lowercase().trim())
-    }
-
-    fun isHighMemoryEmulator(packageName: String?): Boolean {
-        if (packageName.isNullOrBlank()) return false
-        val pkg = packageName.lowercase().trim()
-        if (customHighMemoryPackages.contains(pkg)) return true
-        return Companion.isHighMemoryEmulator(pkg)
-    }
+    fun isHighMemoryEmulator(packageName: String?): Boolean = Companion.isHighMemoryEmulator(packageName)
 
     fun isComplexEmulator(packageName: String?): Boolean = Companion.isComplexEmulator(packageName)
 

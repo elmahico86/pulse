@@ -10,9 +10,9 @@ import com.kei.pulse.model.RgbMode
  * Coordinates joystick RGB LED updates (Battery / Heat / Manual modes) and screen-off darkening.
  */
 class RgbCoordinator(
-    context: Context,
-    private val rgbController: RgbController = RgbController(context.applicationContext),
+    private val rgbController: RgbController,
 ) {
+    constructor(context: Context) : this(RgbController(context.applicationContext))
     private var rgbOn = false
 
     fun darkenForSleep(settings: AppSettings) {

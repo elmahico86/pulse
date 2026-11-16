@@ -10,6 +10,8 @@ data class OverlayStats(
     val sessionElapsedMs: Long = 0L,
     /** Friendly SoC name (e.g. "Dragonwing Q8"). */
     val socModel: String? = null,
+    /** Raw `ro.soc.model` code (e.g. "SM8550", "QCS8550", "CQ8725S") for per-device FPS option resolution. */
+    val rawSocModel: String? = null,
     /** The bound app's profile/tier label for the banner (e.g. "Balanced", "Custom", a saved name). */
     val profileLabel: String = "",
     /** Power to display (W): EMA-smoothed measured draw on battery, or the charge rate while plugged in. */

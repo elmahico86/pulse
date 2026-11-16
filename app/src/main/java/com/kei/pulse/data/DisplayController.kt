@@ -72,7 +72,9 @@ class DisplayController {
         }
 
         /**
-         * Queries the active display's refresh rate via WindowManager and updates cachedRefreshRate.
+         * Queries the active display's maximum supported refresh rate (`supportedModes.maxOf { it.refreshRate }`)
+         * via WindowManager and updates [cachedRefreshRate], so runtime `peak_refresh_rate` changes made by PULSE
+         * never alter the panel's capability detection.
          */
         fun readRefreshRate(context: android.content.Context): Float {
             return runCatching {
@@ -83,7 +85,8 @@ class DisplayController {
                     @Suppress("DEPRECATION")
                     wm?.defaultDisplay
                 }
-                val rate = display?.mode?.refreshRate ?: 60f
+                val maxSupported = display?.supportedModes?.maxOfOrNull { it.refreshRate }
+                val rate = maxSupported ?: display?.mode?.refreshRate ?: 60f
                 cachedRefreshRate = rate
                 rate
             }.getOrDefault(cachedRefreshRate)

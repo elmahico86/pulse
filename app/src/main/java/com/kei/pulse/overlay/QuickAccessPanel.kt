@@ -358,7 +358,10 @@ private fun performanceItems(
         }
     }
     if (autoOn) {
-        val fpsOptions = com.kei.pulse.data.DisplayController.getSupportedFpsTargets(context)
+        val fpsOptions = com.kei.pulse.model.PerAppConfig.fpsTargetsFor(
+            stats.rawSocModel,
+            com.kei.pulse.data.DisplayController.readRefreshRate(context),
+        )
         val fps = if (perGame) QuickAccessPerApp.effectiveFps(perApp, settings.autoTdpFpsTarget) else settings.autoTdpFpsTarget
         val snapped = com.kei.pulse.model.PerAppConfig.snapFpsTarget(fps, fpsOptions)
         val selectedIdx = fpsOptions.indexOf(snapped).coerceAtLeast(0)

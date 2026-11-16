@@ -2,27 +2,7 @@ package com.kei.pulse.root
 
 import com.kei.pulse.model.CpuPolicyInfo
 
-class PerformanceCommandBuilder(
-    private val socModelProvider: () -> String? = { null },
-) {
-
-    /**
-     * Identifies if the target policies belong to Qualcomm Snapdragon 8 Gen 2 (SM8550 / QCS8550),
-     * which features policy0 (3x A510), policy3 (2x A710), policy5 (2x A715), policy7 (1x Cortex-X3).
-     */
-    fun isSm8550(policies: List<CpuPolicyInfo>): Boolean {
-        val model = socModelProvider()?.trim()?.uppercase()
-        if (!model.isNullOrEmpty()) {
-            return model == "SM8550" || model == "SM8550-AB" || model == "KALAMA" || model == "QCS8550"
-        }
-        val cpuIds = policies.filterNot { it.isGpu }.map { it.id }.toSet()
-        return cpuIds == setOf(
-            SM8550_LITTLE_POLICY_ID,
-            SM8550_MID_EFF_POLICY_ID,
-            SM8550_MID_PERF_POLICY_ID,
-            SM8550_PRIME_POLICY_ID,
-        )
-    }
+class PerformanceCommandBuilder {
 
     /**
      * @param lowerMinPolicyIds CPU clusters whose `scaling_min_freq` should ALSO be written down to their
@@ -33,20 +13,15 @@ class PerformanceCommandBuilder(
      *   stomps the *perf* cluster's `scaling_max` back up. So AutoTDP passes ONLY the prime here: prime min
      *   drops (prime can be capped) while the perf cluster's min is left alone (its cap keeps biting). On
      *   reset, pass every CPU id (writable `644`) to hand min control back to the HAL and clear stale locks.
-     * @param limitPrimeBoost When true on SM8550, clamps the Prime Core (Cortex-X3) to
-     *   [CORTEX_X3_MAX_FREQ_KHZ] (~2.016 GHz) to prevent entering the steep voltage wall.
-     *   When false, manual profiles and AutoTDP write the exact requested frequency for each cluster.
      */
     fun buildApplyScript(
         policies: List<CpuPolicyInfo>,
         selectedValues: Map<Int, Int>,
         isReset: Boolean,
         lowerMinPolicyIds: Set<Int> = emptySet(),
-        limitPrimeBoost: Boolean = false,
     ): String {
         val lines = mutableListOf<String>()
         val targetMode = if (isReset) "644" else "444"
-        val isSm8550Device = isSm8550(policies)
 
         policies.forEach { policy ->
             val value = selectedValues[policy.id] ?: return@forEach
@@ -61,19 +36,7 @@ class PerformanceCommandBuilder(
                     val floor = policy.supportedFrequencies.minOrNull() ?: policy.minFreq
                     if (floor > 0) write(lines, "${policy.policyPath}/scaling_min_freq", floor.toLong(), targetMode)
                 }
-                val shouldClampPrime = isSm8550Device &&
-                    policy.id == SM8550_PRIME_POLICY_ID &&
-                    !isReset &&
-                    limitPrimeBoost &&
-                    value > CORTEX_X3_MAX_FREQ_KHZ
-
-                val finalValue = if (shouldClampPrime) {
-                    lines += "# Clamp Cortex-X3 to its optimal efficiency voltage/frequency knee (~2.016 GHz)"
-                    CORTEX_X3_MAX_FREQ_KHZ.toLong()
-                } else {
-                    value.toLong()
-                }
-                write(lines, policy.scalingMaxPath, finalValue, targetMode)
+                write(lines, policy.scalingMaxPath, value.toLong(), targetMode)
             }
         }
 

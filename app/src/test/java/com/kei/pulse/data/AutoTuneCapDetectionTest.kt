@@ -189,22 +189,57 @@ class AutoTuneCapDetectionTest {
     }
 
     @Test
-    fun capLockIsClearedOnSustainedRenderGap() {
+    fun vsyncDropTo30WithModerateGpuBusyDoesNotLockCap() {
         val c = newController(60)
-        repeat(AutoTuneController.CAP_LOCK_MIN_TICKS) { c.feed(50.0f, gpuBusy = 40) }
-        assertTrue(c.isEngineCapDetected)
-        repeat(4) { c.step(policies, fps = null, jankFrames = null, drawW = null, cpuTempC = 50, gpuTempC = 50) }
-        assertFalse("Sustained render gap (new ROM) must clear cap lock", c.isEngineCapDetected)
+        repeat(5) { c.feed(60f, gpuBusy = 50) }
+        // At 30 FPS (33.3ms frame), gpuBusy = 60% means ~20ms/frame (> 16.7ms budget for 60 FPS),
+        // so it is a double-buffered VSync drop, not a true 30 FPS engine cap.
+        repeat(10) { c.feed(30.0f, gpuBusy = 60) }
+        assertFalse("Double-buffered VSync drop at 60% GPU busy must not lock 30 FPS cap", c.isEngineCapDetected)
         assertEquals(60, c.effectiveTargetFps)
     }
 
     @Test
-    fun capLockIsReprobedAfterTimeout() {
+    fun trueEngineCap30WithLowBusyStillLocks() {
         val c = newController(60)
-        repeat(AutoTuneController.CAP_LOCK_MIN_TICKS) { c.feed(30.0f, gpuBusy = 40) }
+        repeat(AutoTuneController.CAP_LOCK_MIN_TICKS) {
+            c.feed(30.0f, gpuBusy = 30, cpuPeak = 30)
+        }
+        assertTrue("True 30 FPS engine cap with low GPU/core busy (< 45%) must lock", c.isEngineCapDetected)
+        assertEquals(30, c.effectiveTargetFps)
+    }
+
+    @Test
+    fun capLockIsClearedOnSustainedRenderGap() {
+        val c = newController(60)
+        repeat(AutoTuneController.CAP_LOCK_MIN_TICKS) { c.feed(50.0f, gpuBusy = 40) }
         assertTrue(c.isEngineCapDetected)
-        repeat(AutoTuneController.CAP_REPROBE_TICKS) { c.feed(30.0f, gpuBusy = 40) }
+        // Trim down so there is headroom to raise after the render gap
+        repeat(3) { c.feed(50.0f, gpuBusy = 40) }
+        repeat(4) { c.step(policies, fps = null, jankFrames = null, drawW = null, cpuTempC = 50, gpuTempC = 50) }
+        assertFalse("Sustained render gap (new ROM) must clear cap lock", c.isEngineCapDetected)
+        assertEquals(60, c.effectiveTargetFps)
+        // Because hadReachedTarget is false after a sustained render gap, the first below-target tick raises immediately
+        val afterGap = c.feed(55.0f, cpuBusy = 30, gpuBusy = 30)
+        assertEquals("First below-target tick after sustained render gap must not be held by anti-spike", AutoTuneController.Action.RAISE, afterGap.action)
+    }
+
+    @Test
+    fun capLockIsReprobedAfterTimeoutWithExponentialBackoff() {
+        val c = newController(60)
+        repeat(AutoTuneController.CAP_LOCK_MIN_TICKS) { c.feed(30.0f, gpuBusy = 30) }
+        assertTrue(c.isEngineCapDetected)
+        // First lock reprobes after CAP_REPROBE_TICKS (60)
+        repeat(AutoTuneController.CAP_REPROBE_TICKS) { c.feed(30.0f, gpuBusy = 30) }
         assertFalse("Cap lock must periodically re-probe to check if cap was temporary", c.isEngineCapDetected)
+
+        // Re-locks on the same persistent 30 FPS content; second lock doubles backoff to 120 ticks
+        repeat(AutoTuneController.CAP_LOCK_MIN_TICKS) { c.feed(30.0f, gpuBusy = 30) }
+        assertTrue("Re-locks on persistent 30 FPS content", c.isEngineCapDetected)
+        repeat(AutoTuneController.CAP_REPROBE_TICKS) { c.feed(30.0f, gpuBusy = 30) }
+        assertTrue("Second lock stays active at 60 ticks due to 2x backoff (120 ticks)", c.isEngineCapDetected)
+        repeat(AutoTuneController.CAP_REPROBE_TICKS) { c.feed(30.0f, gpuBusy = 30) }
+        assertFalse("Second lock reprobes after 120 ticks", c.isEngineCapDetected)
     }
 
     @Test

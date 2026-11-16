@@ -338,7 +338,6 @@ class PerformanceRepository(
         isReset: Boolean,
         appliedDisplayProfileId: String?,
         persistAsCustom: Boolean = false,
-        limitPrimeBoost: Boolean = false,
     ): Result<ApplyOutcome> {
         return applyValuesInternal(
             policies = policies,
@@ -347,7 +346,6 @@ class PerformanceRepository(
             appliedDisplayProfileId = appliedDisplayProfileId,
             persistNormalState = true,
             persistAsCustom = persistAsCustom,
-            limitPrimeBoost = limitPrimeBoost,
         )
     }
 
@@ -358,7 +356,6 @@ class PerformanceRepository(
         appliedDisplayProfileId: String?,
         persistNormalState: Boolean,
         persistAsCustom: Boolean = false,
-        limitPrimeBoost: Boolean = false,
     ): Result<ApplyOutcome> {
         val filtered = selectedValues.filterKeys { policyId -> policies.any { it.id == policyId } }
         // Hold a CPU cap against the vendor perflock: lower the PRIME cluster's scaling_min (and 444-lock it)
@@ -372,7 +369,7 @@ class PerformanceRepository(
         } else {
             setOfNotNull(cpuPolicies.maxByOrNull { it.selectableMaxFreq }?.id)
         }
-        val script = commandBuilder.buildApplyScript(policies, filtered, isReset, lowerMinPolicyIds, limitPrimeBoost = limitPrimeBoost)
+        val script = commandBuilder.buildApplyScript(policies, filtered, isReset, lowerMinPolicyIds)
         return rootCommandRunner.executeScript(script).mapCatching { output ->
             if (persistNormalState) {
                 profileStorage.persistLastValues(filtered)

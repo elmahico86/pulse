@@ -151,7 +151,8 @@ Save, edit, delete, reorder, import, and export profiles. Reapply-on-boot, sleep
 
 ## Install and first run
 
-1. **Download the latest APK** from this repository's [Releases / Actions](https://github.com/elmahico86/pulse) page and install it (its distinct application ID `com.kei.pulse.odin2` allows side-by-side installation with upstream PULSE if desired).
+1. **Download the latest APK** from this repository's [Releases](https://github.com/elmahico86/pulse/releases) page and install it (its distinct application ID `com.kei.pulse.odin2` allows side-by-side installation with upstream PULSE if desired).
+   > *Note:* Unsigned CI workflow artifacts (`app-release-unsigned.apk` when no keystore secret is configured) are generated for build and SHA-256 verification only; download the signed APK from **Releases** (or `app-debug.apk` from CI artifacts for testing).
 2. **Grant two permissions** the first time PULSE asks:
    - **Usage Access** — so PULSE can tell which game is in the foreground (for per-app profiles and AutoTDP).
    - **Display over other apps** — so the OSD overlay can draw over games.

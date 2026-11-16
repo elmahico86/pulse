@@ -73,9 +73,15 @@ class AutoTuneController(
     private var cap50Ticks = 0
     private var cap30Ticks = 0
     private var capLockTicks = 0
+    private var capLockCount = 0
     private var positiveStepAttempted = false
     private var hadReachedTarget = false
     private var dropStreak = 0
+
+    private fun currentCapReprobeTicks(): Int {
+        val shift = (capLockCount - 1).coerceIn(0, 4)
+        return (CAP_REPROBE_TICKS shl shift).coerceAtMost(CAP_REPROBE_MAX_TICKS)
+    }
 
     /**
      * Optional ceiling (kHz) for the prime CPU cluster (e.g. [PerformanceCommandBuilder.CORTEX_X3_MAX_FREQ_KHZ]
@@ -100,6 +106,7 @@ class AutoTuneController(
         cap50Ticks = 0
         cap30Ticks = 0
         capLockTicks = 0
+        capLockCount = 0
         positiveStepAttempted = false
         hadReachedTarget = false
         dropStreak = 0
@@ -109,15 +116,19 @@ class AutoTuneController(
      * Clears an active volatile engine cap (e.g. Fast Uncap when leaving PAL/30 FPS content).
      * Restores effectiveFpsTarget to targetFps and clears cap stability counters.
      */
-    private fun clearEngineCap() {
+    private fun clearEngineCap(reachedTarget: Boolean = true, resetBackoff: Boolean = true) {
         engineCapDetected = false
         effectiveFpsTarget = targetFps
         cap50Ticks = 0
         cap30Ticks = 0
         capLockTicks = 0
+        if (resetBackoff) capLockCount = 0
         positiveStepAttempted = false
-        hadReachedTarget = true
+        hadReachedTarget = reachedTarget
         dropStreak = 0
+        raiseStalled.clear()
+        raiseStallStreak.clear()
+        pendingRaise = null
     }
 
     /** Opt-in: offline the prime cores when they aren't the limiter (set by the service per session). */
@@ -131,6 +142,9 @@ class AutoTuneController(
      *  different chassis, so the service turns this OFF there (see [appliesOdinPowerTuning]); AutoTDP then just
      *  chases the target. The thermal ceiling stays on as a universal safety backstop regardless. */
     var wattCapAndSettleEnabled: Boolean = true
+
+    /** Odin 2-only GPU unsaturated ceiling: prevents Adreno 740 scaling above [GPU_UNSATURATED_MAX_PERCENT] (~520 MHz) when gpu_busy < [GPU_SETTLE_BUSY]. */
+    var odin2GpuClampEnabled: Boolean = false
 
     private var fpsEma = 0f
     private var jankEma = 0f
@@ -390,20 +404,25 @@ class AutoTuneController(
         }
 
         // Fast Uncap: Instant uncap if framerate exceeds threshold (PAL->NTSC > 51.5, 30->60 > 31.5)
-        // or periodic reprobe after CAP_REPROBE_TICKS (~30s at 500ms) to verify if the cap was temporary.
+        // or periodic reprobe with exponential backoff (30s -> 60s -> 120s -> max 300s) to verify if the cap was temporary.
         if (engineCapDetected) {
             val shouldUncap50 = effectiveFpsTarget == 50 && fps > 51.5f
             val shouldUncap30 = effectiveFpsTarget == 30 && fps > 31.5f
-            if (shouldUncap50 || shouldUncap30 || ++capLockTicks >= CAP_REPROBE_TICKS) {
-                clearEngineCap()
+            if (shouldUncap50 || shouldUncap30) {
+                clearEngineCap(reachedTarget = true, resetBackoff = true)
+            } else if (++capLockTicks >= currentCapReprobeTicks()) {
+                clearEngineCap(reachedTarget = true, resetBackoff = false)
             }
         }
 
         // Engine Cap Lock: Detect when game is stably capped at 50 FPS (PAL) or 30 FPS for > 2s
-        // without hardware saturation (rawBottleneck == NONE and GPU below settle threshold).
+        // within frame-budget plausibility thresholds (10% margin below 50% at 30 fps and 83% at 50 fps).
         if (!engineCapDetected && targetFps > 0) {
-            val notSaturated = rawBottleneck == Bottleneck.NONE && (gpuBusyPercent ?: 0) < GPU_SETTLE_BUSY
-            if (targetFps >= 60 && fps in 49.6f..50.4f && notSaturated) {
+            val gpuBusy = gpuBusyPercent ?: 0
+            val coreBusy = cpuCorePeakPercent ?: 0
+            val cap30Plausible = rawBottleneck == Bottleneck.NONE && gpuBusy < CAP_30_MAX_BUSY && coreBusy < CAP_30_MAX_BUSY
+            val cap50Plausible = rawBottleneck == Bottleneck.NONE && gpuBusy < CAP_50_MAX_BUSY && coreBusy < CAP_50_MAX_BUSY
+            if (targetFps >= 60 && fps in 49.6f..50.4f && cap50Plausible) {
                 cap50Ticks++
                 cap30Ticks = 0
                 if (cap50Ticks >= CAP_LOCK_MIN_TICKS && positiveStepAttempted) {
@@ -411,10 +430,14 @@ class AutoTuneController(
                     effectiveFpsTarget = 50
                     cap50Ticks = 0
                     capLockTicks = 0
+                    capLockCount++
                     dropStreak = 0
                     hadReachedTarget = true
+                    raiseStalled.clear()
+                    raiseStallStreak.clear()
+                    pendingRaise = null
                 }
-            } else if (targetFps >= 40 && fps in 29.5f..30.4f && notSaturated) {
+            } else if (targetFps >= 40 && fps in 29.5f..30.4f && cap30Plausible) {
                 cap30Ticks++
                 cap50Ticks = 0
                 if (cap30Ticks >= CAP_LOCK_MIN_TICKS && positiveStepAttempted) {
@@ -422,8 +445,12 @@ class AutoTuneController(
                     effectiveFpsTarget = 30
                     cap30Ticks = 0
                     capLockTicks = 0
+                    capLockCount++
                     dropStreak = 0
                     hadReachedTarget = true
+                    raiseStalled.clear()
+                    raiseStallStreak.clear()
+                    pendingRaise = null
                 }
             } else {
                 cap50Ticks = 0
@@ -491,7 +518,7 @@ class AutoTuneController(
             sessionSettled = false
             parkCooldown = 0
             parkHurtCount = 0
-            clearEngineCap()
+            clearEngineCap(reachedTarget = false, resetBackoff = true)
         }
     }
 
@@ -955,8 +982,8 @@ class AutoTuneController(
             if (p.id in skip) continue
             val maxPct = maxPercentFor(p, primeId)
             val cur = capPercent[p.id] ?: maxPct
-            // Adreno GPU: prevent automatic scaling above GPU_UNSATURATED_MAX_PERCENT (~520 MHz on Adreno 740) if GPU busy < GPU_SETTLE_BUSY
-            if (wattCapAndSettleEnabled && p.isGpu && gpuBusyPct in 0 until GPU_SETTLE_BUSY) {
+            // Adreno 740 (Odin 2): prevent automatic scaling above GPU_UNSATURATED_MAX_PERCENT (~520 MHz) if GPU busy < GPU_SETTLE_BUSY
+            if (odin2GpuClampEnabled && p.isGpu && gpuBusyPct in 0 until GPU_SETTLE_BUSY) {
                 val nextCap = (cur + stepFor(p)).coerceAtMost(maxPct)
                 if (nextCap > GPU_UNSATURATED_MAX_PERCENT) {
                     continue
@@ -1178,13 +1205,20 @@ class AutoTuneController(
         fun appliesOdinPowerTuning(socModel: String?): Boolean =
             com.kei.pulse.model.DeviceProfiles.forSoc(socModel).appliesOdinPowerTuning
 
+        /** True only for AYN Odin 2 (`SM8550` / `kalama`) fork-specific hardware tuning (GPU 76% cap, VM memory tuning). */
+        fun appliesOdin2Tuning(socModel: String?): Boolean =
+            com.kei.pulse.model.DeviceProfiles.forSoc(socModel).appliesOdin2Tuning
+
         private const val DRAW_ALPHA = 0.4f // EMA weight on live draw for the power ceiling (smooth out spikes)
         private const val POWER_RAISE_FRAC = 0.95f // don't raise clocks once draw is within 5% of the ceiling
         private const val POWER_COOLDOWN_TICKS = 4 // suppress chase-raises this many ticks after the cap fired
         private const val PRIME_BOUND_CONFIRM = 3 // prime-bound below-target ticks before the settle latches on
         private const val PRIME_BOUND_RELEASE = 3 // reach-target/shift ticks before it releases (engage-fast/release-slow)
         const val CAP_LOCK_MIN_TICKS = 4 // ~2s at 500ms intervals for volatile cap lock
-        const val CAP_REPROBE_TICKS = 60 // ~30s at 500ms intervals before re-probing a locked 30/50 FPS cap
+        const val CAP_REPROBE_TICKS = 60 // initial ~30s at 500ms intervals before re-probing a locked 30/50 FPS cap
+        const val CAP_REPROBE_MAX_TICKS = 600 // max backoff (~300s at 500ms intervals) for persistent PAL/30 caps
+        const val CAP_30_MAX_BUSY = 45 // frame-budget ceiling for 30 fps (~15ms of 33.3ms frame -> 60 fps reachable)
+        const val CAP_50_MAX_BUSY = 75 // frame-budget ceiling for 50 fps (~15ms of 20.0ms frame -> 60 fps reachable)
         const val GPU_UNSATURATED_MAX_PERCENT = 76 // ~520 MHz on 680 MHz Adreno 740 when GPU busy < GPU_SETTLE_BUSY
 
         const val CPU_MIN_PERCENT = 35

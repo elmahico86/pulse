@@ -99,8 +99,19 @@ data class PerAppConfig(
          *  Delegates to the [DeviceProfiles] invariants table (single source for per-device facts). */
         fun isGameModeCapSoc(soc: String?): Boolean = DeviceProfiles.forSoc(soc).honorsGameModeFpsCap
 
-        /** The AutoTDP FPS-target options available for this device's [soc] (from [DeviceProfiles]). */
-        fun fpsTargetsFor(soc: String?): List<Int> = DeviceProfiles.forSoc(soc).fpsTargetOptions
+        /**
+         * The AutoTDP FPS-target options available for this device's [soc] and panel maximum refresh rate
+         * [panelMaxHz] (from [DeviceProfiles], with 120 Hz support for Odin 2 Portal).
+         * Single source of truth shared by `TunerViewModel`, `QuickAccessPanel`, and the background service.
+         */
+        fun fpsTargetsFor(soc: String?, panelMaxHz: Float = 60f): List<Int> {
+            val profile = DeviceProfiles.forSoc(soc)
+            return if (profile == DeviceProfiles.ODIN2 && panelMaxHz >= 115f) {
+                com.kei.pulse.data.DisplayController.TARGETS_HIGH_REFRESH
+            } else {
+                profile.fpsTargetOptions
+            }
+        }
 
         /**
          * Whether to enforce [target] via the **Game Mode fps cap** (panel held at [maxRefresh]) instead of

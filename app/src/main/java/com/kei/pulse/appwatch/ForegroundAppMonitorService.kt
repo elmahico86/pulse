@@ -494,6 +494,8 @@ class ForegroundAppMonitorService : Service() {
             memoryTuner = container.memoryTuner,
             socModelProvider = { container.repository.socModel() },
             policiesProvider = ::ensurePolicies,
+            persistVmSnapshot = { swap, vfs -> container.settingsStorage.persistVmSnapshot(swap, vfs) },
+            loadVmSnapshot = { container.settingsStorage.loadVmSnapshot() },
         )
     }
     private var overlayPolicies: List<CpuPolicyInfo> = emptyList()
@@ -536,10 +538,22 @@ class ForegroundAppMonitorService : Service() {
     private var overlayForeground: String? = null
 
     // ── AutoTDP: dynamic CPU→GPU clock trimming that holds the game's refresh-rate FPS ──
-    private val autoTune = AutoTuneController()
-    private var autoTdpPackage: String? = null
-    private var autoTdpTick = 0
-    private var autoTdpLogTick = 0
+    private val autoTdpCoordinator by lazy {
+        AutoTdpSessionCoordinator(
+            container = container,
+            fanController = fanController,
+            refreshRateController = refreshRateController,
+            governorController = governorController,
+            serviceScope = serviceScope,
+            ensurePolicies = ::ensurePolicies,
+            onNotice = { toast, notification ->
+                showToast(toast)
+                updateNotification(notification)
+            },
+        )
+    }
+    private val autoTune: AutoTuneController get() = autoTdpCoordinator.autoTune
+    private val autoTdpPackage: String? get() = autoTdpCoordinator.autoTdpPackage
 
     override fun onCreate() {
         super.onCreate()
@@ -620,6 +634,7 @@ class ForegroundAppMonitorService : Service() {
         runCatching {
             val primeCores = primeCoresOf(ensurePolicies())
             if (primeCores.isNotEmpty()) AutoTuneController.setCoresOnlineToDevice(primeCores, true)
+            memoryTuningCoordinator.recoverIfNeeded()
         }
         // A restore snapshot surviving from before a service restart means a bound app was
         // active. If it's still foreground, resume tracking it; otherwise revert right away.
@@ -1043,6 +1058,7 @@ class ForegroundAppMonitorService : Service() {
             fps = fps,
             sessionElapsedMs = sessionElapsedMs(),
             socModel = overlaySoc,
+            rawSocModel = container.repository.socModel(),
             profileLabel = overlayProfileLabel,
             powerDrawW = powerW,
             powerIsCharging = isCharging,
@@ -1062,22 +1078,7 @@ class ForegroundAppMonitorService : Service() {
     private fun buildAutoReadout(
         policies: List<CpuPolicyInfo>,
         telemetry: TelemetrySnapshot,
-    ): AutoTdpReadout {
-        val caps = autoTune.caps
-        val cpuClusters = policies.filterNot { it.isGpu }
-            .sortedByDescending { it.selectableMaxFreq } // prime first
-            .map { ClusterReadout(caps[it.id] ?: 100, telemetry.cpuClocksMhz[it.id]) }
-        val gpu = policies.firstOrNull { it.isGpu }
-        return AutoTdpReadout(
-            cpuClusters = cpuClusters,
-            gpuCapPercent = gpu?.let { caps[it.id] ?: 100 },
-            gpuMhz = telemetry.gpuMhz,
-            targetFps = autoTune.targetFps,
-            primeParked = autoTune.isPrimeParked,
-            learningPercent = autoTune.learnedPercent(),
-            learned = autoTune.powerModel.hasSplit(),
-        )
-    }
+    ): AutoTdpReadout = autoTdpCoordinator.buildAutoReadout(policies, telemetry)
 
     // ── AutoTDP session ─────────────────────────────────────────────────────────────────────────
 
@@ -1145,289 +1146,21 @@ class ForegroundAppMonitorService : Service() {
     private fun isGlobalAutoTdpTarget(pkg: String): Boolean =
         AutoTdpEngagement.shouldEngage(pkg, neutralForeground = isNeutralForeground(pkg))
 
-    /**
-     * Set the live AutoTDP regulation knobs — target FPS / aggressive-park / efficiency-smoothness bias /
-     * Odin-only watt cap — and enforce the frame cap, all from [config] (per-app override, else the global
-     * default). Shared by [startAutoTdp] and the live Quick Access edit path so a per-app change to the
-     * already-running game takes effect without an alt-tab.
-     */
     private suspend fun applyAutoTdpRegulation(pkg: String, config: PerAppConfig?) {
-        val settings = container.settingsStorage.settings.first()
-        val soc = container.repository.socModel()
-        val allowedTargets = if (com.kei.pulse.data.DisplayController.cachedRefreshRate >= 115f) {
-            com.kei.pulse.data.DisplayController.TARGETS_HIGH_REFRESH
-        } else {
-            PerAppConfig.fpsTargetsFor(soc)
-        }
-        val target = PerAppConfig.snapFpsTarget(
-            config?.fpsTarget ?: settings.autoTdpFpsTarget,
-            allowedTargets,
-        )
-        autoTune.targetFps = target
-        // Per-app parking / bias override the global default (per-app-first).
-        autoTune.aggressivePark = config?.aggressivePark ?: settings.autoTdpAggressivePark
-        autoTune.bias = AutoTdpBias.resolve(config?.bias, settings.autoTdpBias)
-        // Odin-only watt cap + prime-walled settle. The SD 8 Gen 2 (Thor/RP6) has a scaling prime + different
-        // chassis, so it just chases the target there (the thermal ceiling stays as the universal backstop).
-        autoTune.wattCapAndSettleEnabled = AutoTuneController.appliesOdinPowerTuning(soc)
-        autoTune.primeCeilingKHz = if (settings.primeCoreBoostLimited && AutoTuneController.appliesOdinPowerTuning(soc)) {
-            com.kei.pulse.root.PerformanceCommandBuilder.CORTEX_X3_MAX_FREQ_KHZ
-        } else {
-            null
-        }
-        // Enforce the target. Use the Game Mode fps cap (panel held at max refresh, 120 Hz, for latency) only
-        // when the SoC honors it AND the target evenly divides 120 — 30/40/60/120 cap cleanly. 90 can't be
-        // frame-paced at 120 Hz (floors to 60), and the 8 Gen 2 (Thor/RP6) doesn't honor the cap at all; both
-        // take the refresh-rate path (the panel rate IS the cap). The clock loop holds [target].
-        val maxRefresh = RefreshRateController.RATES.max()
-        if (PerAppConfig.useGameModeCap(soc, target, maxRefresh)) {
-            refreshRateController.setRate(maxRefresh)
-            val applied = FrameLimiter.setCap(pkg, target)
-            // Confirm the firmware honored the value (not floored) — read it back in the diagnostic log.
-            if (AUTO_DEBUG) {
-                android.util.Log.d("PulseAutoTdp", "FRAME-CAP requested=$target applied=[${applied?.trim()}]")
-            }
-        } else {
-            FrameLimiter.clear(pkg)
-            refreshRateController.setRate(target)
-        }
+        autoTdpCoordinator.applyAutoTdpRegulation(pkg, config)
     }
 
-    /**
-     * Begin an AutoTDP session for [pkg]: snapshot the pre-game state (caps + fan + governor) when
-     * entering from unbound, reopen the clocks to full as the loop's starting point, and lock the
-     * managed controls — **Smart fan** + the **Balanced governor** (which scales freq to load under
-     * AutoTDP's caps, the SoC-appropriate scaler being auto-picked). The app's per-app refresh rate
-     * is kept (the only control left adjustable). [config] is null for global-default games. Caller
-     * must hold [transitionMutex] and have released any prior session first.
-     */
     private suspend fun startAutoTdp(pkg: String, config: PerAppConfig?) {
-        val policies = ensurePolicies()
-        val settings = container.settingsStorage.settings.first()
-        if (boundPackage == null) {
-            val priorGovernor = policies.firstOrNull { !it.isGpu }?.let { governorController.readGovernor(it) }
-            container.perAppConfigStorage.persistRestoreState(
-                PerAppRestoreState(
-                    values = container.repository.readCurrentValues(),
-                    appliedDisplayProfileId = ProfileStateResolver.MANUAL_PROFILE_ID,
-                    activeTierLabel = settings.activeTierLabel,
-                    fanMode = fanController.readMode(),
-                    // AutoTDP always forces max refresh, so always capture the prior rate to restore.
-                    refreshRateHz = refreshRateController.readPeak(),
-                    governor = priorGovernor,
-                ),
-            )
-        }
-        autoTune.release(policies) // reset state + reopen clocks to full — AutoTDP's starting point
-        autoTune.powerModel = container.settingsStorage.loadPowerModel(container.repository.socModel() ?: "")
-        // Warm-start from this app's last converged caps so the loop fine-tunes instead of
-        // re-discovering from full clocks every launch (gets quicker the more it's played).
-        container.settingsStorage.loadAutoTdpCaps(pkg)?.let { autoTune.warmStart(policies, it) }
-        // Regulate to this app's FPS target / bias / parking + enforce the frame cap (shared with the live QA
-        // edit path so a per-app change to the running game takes effect immediately).
-        applyAutoTdpRegulation(pkg, config)
-        autoTdpPackage = pkg
-        autoTdpTick = 0
-        // Fan: force vendor Smart UNLESS the user runs the Custom fan — then reassertManagedFan keeps driving
-        // their (quieter) closed-loop Custom fan during AutoTDP instead.
-        if (settings.managedFanMode != FanController.CUSTOM) fanController.setMode(FanController.SMART)
-        GovernorController.OPTIONS.firstOrNull { it.label == "Balanced" }
-            ?.let { governorController.setGovernor(policies, it) }
+        autoTdpCoordinator.startAutoTdp(pkg, config, isFirstBindEntry = boundPackage == null)
         overlayProfileLabel = "AutoTDP"
-        // Only announce explicit per-app AutoTDP bindings — the global default would spam on every
-        // app switch.
-        if (config != null && container.perAppConfigStorage.switchNotices.first()) {
-            val appName = config.appLabel.takeIf { it.isNotBlank() } ?: pkg
-            showToast("PULSE · $appName: AutoTDP")
-            updateNotification("$appName: AutoTDP")
-        }
     }
 
-    /** End the AutoTDP session, reopening the clocks. The fan/governor/caps are reverted by restoreSnapshot. */
     private fun stopAutoTdp() {
-        val pkg = autoTdpPackage ?: return
-        FrameLimiter.clear(pkg) // drop the Game Mode fps cap
-        val converged = autoTune.caps // snapshot before release() resets the caps
-        if (overlayPolicies.isNotEmpty()) autoTune.release(overlayPolicies)
-        val learned = autoTune.powerModel
-        serviceScope.launch {
-            container.settingsStorage.persistPowerModel(learned) // keep what it learned
-            // Remember this app's operating point for a faster warm-start next time (skip no-op all-100).
-            if (converged.values.any { it < 100 }) {
-                container.settingsStorage.persistAutoTdpCaps(pkg, converged)
-            }
-        }
-        autoTdpPackage = null
-        autoTdpTick = 0
-        // Re-arm the one-shot replay session header (AUTOTDP-SESSION) so the next session re-emits it.
-        autoTdpLogTick = 0
+        autoTdpCoordinator.stopAutoTdp(overlayPolicies)
     }
 
-    /**
-     * Advance the AutoTDP loop on each 500ms poll. Passes the live battery draw so the controller
-     * can learn the SoC's CPU/GPU power split; the learned model is persisted periodically.
-     */
     private fun stepAutoTdp(policies: List<CpuPolicyInfo>, telemetry: TelemetrySnapshot, fps: FpsReader.FpsSample?) {
-        autoTdpTick++
-        val drawW = telemetry.batteryDrawW?.takeIf { telemetry.isDischarging }
-        // Peak load among the PRIME cluster's own cores (highest-max-freq CPU policy) — the park guard, so a
-        // busy perf core running the game thread can't block parking an idle prime.
-        val primePeak = policies.filterNot { it.isGpu }.maxByOrNull { it.selectableMaxFreq }
-            ?.cpuIds?.mapNotNull { telemetry.cpuCoreLoadsPercent.getOrNull(it) }?.maxOrNull()
-        val decision = autoTune.step(
-            policies = policies,
-            fps = fps?.fps,
-            jankFrames = fps?.jankFrames,
-            drawW = drawW,
-            cpuTempC = telemetry.cpuTempC,
-            gpuTempC = telemetry.gpuTempC,
-            // Bottleneck (Bug 6): AGGREGATE cpu load — a single pegged render thread must NOT shield the
-            // whole CPU from trimming (that froze it at 3.28 GHz). For the GPU, feed the **raw kgsl busy%**
-            // (`gpuBusyPercent`) = saturation at the *current* clock — the correct control signal: a GPU
-            // pegged at a PULSE-capped 525 MHz reads ~99 % and is rightly flagged as the limiter so it gets
-            // raised. (Clock-weighting it read ~46 %, which HID a maxed-but-capped GPU and let the loop harvest
-            // it to a 525 MHz floor while the CPU climbed — the CPU-over-GPU bias seen in the field. The
-            // weighted `gpuLoadPercent` stays the overlay/display metric only.) Prime peak is the park guard.
-            cpuBusyPercent = telemetry.cpuLoadPercent,
-            gpuBusyPercent = telemetry.gpuBusyPercent,
-            cpuPeakPercent = primePeak,
-            // Busiest single core across ALL clusters — lets the bottleneck detector see a hot game/emulator
-            // thread that the 8-core aggregate hides, so it feeds the CPU instead of over-raising the GPU.
-            cpuCorePeakPercent = telemetry.cpuCoreLoadsPercent.maxOrNull(),
-            // Worst present-to-present interval (the frametime tail) — the margin gate pre-empts a scene-
-            // transition stutter while the average rate still reads on-target.
-            worstFrameMs = fps?.worstFrameTimeMs,
-        )
-        if (AUTO_DEBUG) logAutoTdp(policies, telemetry, fps, drawW, decision, primePeak)
-        // Counter the vendor game-boost perflock that re-pins the prime: re-assert its cap EVERY tick (we
-        // otherwise only write on TRIM/RAISE, so perfd wins every HOLD stretch). If racing it still loses,
-        // the log's mn/mx[prime] stays 3283/4320 and parking is the answer.
-        if (!autoTune.isPrimeParked) {
-            val prime = policies.filterNot { it.isGpu }.maxByOrNull { it.selectableMaxFreq }
-            if (prime != null && (autoTune.caps[prime.id] ?: 100) < 100) {
-                AutoTuneController.applyCapsToDevice(listOf(prime), autoTune.caps)
-            }
-        }
-        // Hold the perf/non-prime CPU caps EVERY tick — including while the prime is PARKED (the block above is
-        // skipped then). Otherwise the vendor stomps perf's scaling_max back to full and the CPU runs free in
-        // GPU-bound/parked scenes (the 72-76°C heat → loud fan). This writes only the non-prime maps and never
-        // their scaling_min, so it can't wake the HAL into stomping the perf cap.
-        AutoTuneController.applyNonPrimeCpuCaps(policies, autoTune.caps)
-        // The SAME daemon reverts the GPU's max_pwrlevel to 0 (uncapped) — proven during media by
-        // gcap=1100[0/13] while we cap to 40% (min_pwrlevel=13 holds, only the ceiling is stomped). Re-assert
-        // the GPU ceiling every tick too so the cap bites; verify via gcap=<ceil>[<max>/..] tracking our cap.
-        policies.firstOrNull { it.isGpu }?.let { gpu ->
-            if ((autoTune.caps[gpu.id] ?: 100) < 100) {
-                AutoTuneController.applyCapsToDevice(listOf(gpu), autoTune.caps)
-            }
-        }
-        if (AUTO_DEBUG && autoTdpTick == 20) probePerflockNodes(policies) // one-shot, mid-game
-        if (autoTdpTick % 40 == 0) {
-            val learned = autoTune.powerModel
-            serviceScope.launch { container.settingsStorage.persistPowerModel(learned) }
-        }
-    }
-
-    /**
-     * One-shot root probe (PULSE has root via PServer) to expose HOW the vendor pins the prime mid-game —
-     * our writes to its `scaling_min` are reverted while the perf cluster's stick, so something re-pins it.
-     * Dumps the usual Qualcomm "game boost"/perflock candidate nodes so we can counter or release the source.
-     */
-    private fun probePerflockNodes(policies: List<CpuPolicyInfo>) {
-        val prime = policies.filterNot { it.isGpu }.maxByOrNull { it.selectableMaxFreq }
-        val gpuRoot = policies.firstOrNull { it.isGpu }?.policyPath ?: "/sys/class/kgsl/kgsl-3d0"
-        val candidates = listOf(
-            "/sys/module/msm_performance/parameters/cpu_min_freq",
-            "/sys/module/msm_performance/parameters/cpu_max_freq",
-            "/sys/module/cpu_boost/parameters/input_boost_freq",
-            "/sys/devices/system/cpu/cpu_boost/parameters/input_boost_freq",
-            "/sys/devices/system/cpu/cpu_boost/parameters/input_boost_ms",
-            "/proc/sys/kernel/sched_boost",
-            "/sys/devices/system/cpu/cpu${prime?.cpuIds?.firstOrNull() ?: 6}/cpufreq/scaling_min_freq",
-            // GPU-boost candidates (Batch 4): something pins the GPU at ~1050 during media even with the
-            // ceiling open. Whichever of these reads high is the media perflock node to counter/lock.
-            "$gpuRoot/devfreq/governor",
-            "$gpuRoot/devfreq/min_freq",
-            "$gpuRoot/devfreq/max_freq",
-            "$gpuRoot/default_pwrlevel",
-            "$gpuRoot/thermal_pwrlevel",
-            "$gpuRoot/idle_timer",
-            "$gpuRoot/force_clk_on",
-            "/sys/module/msm_performance/parameters/gpu_min_freq",
-            "/sys/module/msm_performance/parameters/gpu_max_freq",
-        )
-        val dump = candidates.joinToString("\n") { path ->
-            val v = com.kei.pulse.root.RootSupport.runRootCommand("cat $path 2>/dev/null")
-                ?.trim()?.replace("\n", " ")
-            "  $path = ${if (v.isNullOrBlank()) "(absent)" else v}"
-        }
-        android.util.Log.d("PulseAutoTdp", "PERFLOCK-PROBE prime=policy${prime?.id} cpus=${prime?.cpuIds}\n$dump")
-    }
-
-    /**
-     * One diagnostic line per AutoTDP step: what it decided, the caps it's holding, the live clocks, and
-     * — every ~20 steps — a read-back of the actual `scaling_max_freq` so we can confirm the caps are
-     * really biting (vs. the loop thinking it trimmed while the hardware ignored the write). `adb logcat
-     * -s PulseAutoTdp`.
-     */
-    private fun logAutoTdp(
-        policies: List<CpuPolicyInfo>,
-        telemetry: TelemetrySnapshot,
-        fps: FpsReader.FpsSample?,
-        drawW: Float?,
-        decision: AutoTuneController.Decision,
-        primePeak: Int?,
-    ) {
-        // Session header for the replay harness: the controller config + cluster layout the per-tick line
-        // can't carry (bias / Odin watt-cap gate are session-scoped; policies are static). Lets a saved
-        // capture be re-run through the real controller off-device. Emitted at tick 0 (re-armed each session
-        // in stopAutoTdp) AND every 15 ticks, so a capture started mid-session — or one whose opening ticks
-        // were trimmed from the logcat ring buffer — still contains a header.
-        if (autoTdpLogTick % 15 == 0) {
-            val polStr = policies.joinToString(";") { p ->
-                "${p.id}:${p.selectableMaxFreq}:${p.cpuIds.joinToString(",")}"
-            }
-            android.util.Log.d(
-                "PulseAutoTdp",
-                "AUTOTDP-SESSION tgt=${autoTune.targetFps} bias=${autoTune.bias} " +
-                    "wattCap=${if (autoTune.wattCapAndSettleEnabled) 1 else 0} policies=$polStr",
-            )
-        }
-        val caps = autoTune.caps
-        val capsStr = policies.joinToString(",") { "${it.id}:${caps[it.id] ?: 100}" }
-        val curStr = policies.filterNot { it.isGpu }
-            .joinToString(",") { "${it.id}:${telemetry.cpuClocksMhz[it.id] ?: -1}" }
-        // Every ~10 logged steps, read the real min+max ceilings back. min[] is the key prime diagnostic:
-        // if the prime's scaling_min stays high (~3.28 GHz) the vendor re-floored it and the cap can't bite;
-        // if it's low, our selective min-lower held and the prime should follow its cap down.
-        val mmStr = if (autoTdpLogTick++ % 10 == 0) {
-            fun readMhz(path: String) = com.kei.pulse.root.RootSupport
-                .runRootCommand("cat $path")?.trim()?.toIntOrNull()?.div(1000) ?: -1
-            " mn/mx[" + policies.filterNot { it.isGpu }.joinToString(",") { p ->
-                "${p.id}:${readMhz("${p.policyPath}/scaling_min_freq")}/${readMhz(p.scalingMaxPath)}"
-            } + "]"
-        } else {
-            ""
-        }
-        android.util.Log.d(
-            "PulseAutoTdp",
-            "tgt=${autoTune.targetFps} fps=${fps?.fps?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "-"} " +
-                "jank=${fps?.jankFrames ?: 0} tail=${fps?.worstFrameTimeMs?.let { String.format(java.util.Locale.US, "%.0f", it) } ?: "-"}ms " +
-                "act=${decision.action} bn=${autoTune.bottleneckLabel} " +
-                "cpuB=${telemetry.cpuLoadPercent ?: -1} cpuPk=${telemetry.cpuCoreLoadsPercent.maxOrNull() ?: -1} " +
-                // primePk = the PRIME-cluster peak (step()'s cpuPeakPercent / park guard); cpuPk above is the
-                // ALL-core peak (cpuCorePeakPercent). Both are distinct step() inputs — replay needs each.
-                "primePk=${primePeak ?: -1} " +
-                "io=${telemetry.cpuIowaitPercent ?: -1} " +
-                "gpuB=${telemetry.gpuBusyPercent ?: -1} gpuL=${telemetry.gpuLoadPercent ?: -1} " +
-                "capped=${autoTune.stalledDomainCount} " +
-                "prk=${if (autoTune.isPrimeParked) 1 else 0} stl=${if (autoTune.isPrimeWalled) 1 else 0} " +
-                "draw=${drawW?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "-"}W " +
-                "cT=${telemetry.cpuTempC} gT=${telemetry.gpuTempC} " +
-                "caps%[$capsStr] curMHz[$curStr]$mmStr gpu=${telemetry.gpuMhz} " +
-                "gcap=${telemetry.gpuCeilingMhz ?: -1}[${telemetry.gpuMaxLevel ?: -1}/${telemetry.gpuMinLevel ?: -1}] " +
-                "lrn=${autoTune.learnedPercent()}",
-        )
+        autoTdpCoordinator.stepAutoTdp(policies, telemetry, fps)
     }
 
     // ── Overlay session timer (accumulates foreground play time; resumes on return) ──
@@ -1691,7 +1424,6 @@ class ForegroundAppMonitorService : Service() {
         container.perAppConfigStorage.persistRestoreState(null)
         boundPackage = null
         boundConfig = null
-        autoTdpPackage = null
         overlay.hide()
         quickAccess.hide()
         comboJob?.cancel()
@@ -1774,9 +1506,6 @@ class ForegroundAppMonitorService : Service() {
     companion object {
         private const val CHANNEL_ID = "per_app_profile_monitoring"
         private const val NOTIFICATION_ID = 32
-        // Diagnostic AutoTDP logging (adb logcat -s PulseAutoTdp) — on while verifying on-device.
-        // Diagnostic AutoTDP logging (adb logcat -s PulseAutoTdp) — active only in debug builds.
-        private val AUTO_DEBUG = com.kei.pulse.BuildConfig.DEBUG
         private const val POLL_INTERVAL_MS = 500L
         private const val EVENT_WINDOW_MS = 10_000L
         // Per-app draw is only counted above this load — idle/menu (≈1-2%) is frozen out so it can't poison

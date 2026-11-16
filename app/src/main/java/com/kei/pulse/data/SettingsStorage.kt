@@ -96,6 +96,9 @@ class SettingsStorage(private val context: Context) {
     private val customCpuFloorKey = intPreferencesKey("custom_cpu_floor_percent")
     private val customPrimeBoostKey = booleanPreferencesKey("custom_prime_core_boost")
     private val customGovernorLabelKey = stringPreferencesKey("custom_governor_label")
+    // Crash-resilient snapshot of kernel VM parameters taken before MemoryTuner applies emulator tuning.
+    private val savedVmSwappinessKey = intPreferencesKey("saved_vm_swappiness")
+    private val savedVmVfsPressureKey = intPreferencesKey("saved_vm_vfs_pressure")
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { preferences ->
         AppSettings(
@@ -517,4 +520,23 @@ class SettingsStorage(private val context: Context) {
         raw.split(",")
             .mapNotNull { name -> runCatching { OverlayElement.valueOf(name.trim()) }.getOrNull() }
             .toSet()
+
+    /**
+     * Persist or clear the pre-emulator kernel VM snapshot (`swappiness`, `vfs_cache_pressure`) so a process
+     * death (OOM / force-stop) mid-session can still restore the original values on the next service startup.
+     */
+    suspend fun persistVmSnapshot(swappiness: Int?, vfsPressure: Int?) {
+        withContext(NonCancellable) {
+            context.settingsDataStore.edit { preferences ->
+                if (swappiness != null) preferences[savedVmSwappinessKey] = swappiness else preferences.remove(savedVmSwappinessKey)
+                if (vfsPressure != null) preferences[savedVmVfsPressureKey] = vfsPressure else preferences.remove(savedVmVfsPressureKey)
+            }
+        }
+    }
+
+    /** Load any surviving pre-emulator kernel VM snapshot (`swappiness` to `vfs_cache_pressure`). */
+    suspend fun loadVmSnapshot(): Pair<Int?, Int?> {
+        val prefs = context.settingsDataStore.data.first()
+        return prefs[savedVmSwappinessKey] to prefs[savedVmVfsPressureKey]
+    }
 }

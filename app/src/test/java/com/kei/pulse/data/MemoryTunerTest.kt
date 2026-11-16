@@ -62,9 +62,11 @@ class MemoryTunerTest {
         )
 
         tuner.applyMemoryTuning(isBase8Gb = true)
+        assertEquals(100 to 120, tuner.currentSnapshot())
         assertTrue(executedCommands.any { it == "echo 50 > /proc/sys/vm/vfs_cache_pressure; echo 1 > /proc/sys/vm/compact_memory" })
 
         tuner.restoreMemoryTuning()
+        assertEquals(null to null, tuner.currentSnapshot())
         assertEquals(
             "echo 100 > /proc/sys/vm/swappiness; echo 120 > /proc/sys/vm/vfs_cache_pressure",
             executedCommands.last(),
@@ -88,15 +90,6 @@ class MemoryTunerTest {
         assertFalse(MemoryTuner.isHighMemoryEmulator("com.android.chrome"))
         assertFalse(MemoryTuner.isHighMemoryEmulator("com.recalcitrante.app"))
         assertFalse(MemoryTuner.isHighMemoryEmulator("com.citrazen.notes"))
-    }
-
-    @Test
-    fun supportsDynamicRegistrationOfCustomEmulatorPackages() {
-        val tuner = MemoryTuner()
-        val customApp = "com.custom.myemulator"
-        assertFalse(tuner.isHighMemoryEmulator(customApp))
-        tuner.registerHighMemoryPackage(customApp)
-        assertTrue(tuner.isHighMemoryEmulator(customApp))
     }
 
     @Test

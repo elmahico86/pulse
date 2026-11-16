@@ -1,7 +1,7 @@
 # PULSE — AYN Odin 2 Edition (`v1.0.0-odin2`)
 ## Documentazione Tecnica & Guida alle Modifiche Architetturali
 
-Questo documento descrive in dettaglio l'architettura, le ottimizzazioni hardware e le differenze implementative introdotte in questo fork di **PULSE** (`applicationId = "com.kei.pulse.odin2"`), specificamente ingegnerizzato per l'hardware dell'**AYN Odin 2** (Qualcomm Snapdragon 8 Gen 2 / `SM8550-AB` / `kalama`) nelle varianti Base (8 GB), Pro (12 GB), Max (16 GB) e Portal (120 Hz OLED).
+Questo documento descrive in dettaglio l'architettura, le ottimizzazioni hardware e le differenze implementative introdotte in questo fork di **PULSE** (`applicationId = "com.kei.pulse.odin2"`), specificamente ingegnerizzato per l'hardware dell'**AYN Odin 2** (Qualcomm Snapdragon 8 Gen 2 / `SM8550-AB` / `kalama`) nelle varianti Base (8 GB), Pro (12 GB), Max (16 GB) e Portal (120 Hz OLED), preservando intatto il comportamento upstream su AYN Odin 3 (`CQ8725S`), AYN Thor e Retroid Pocket 6 (`QCS8550`).
 
 ---
 
@@ -10,131 +10,72 @@ Questo documento descrive in dettaglio l'architettura, le ottimizzazioni hardwar
 | Caratteristica | Pulse Originale (Upstream) | Pulse: Odin 2 Edition (Questo Fork) |
 | :--- | :--- | :--- |
 | **Application ID & Versione** | `com.kei.pulse` (`1.19.6`) | **`com.kei.pulse.odin2`** (`1.0.0-odin2`), installabile anche in parallelo. |
-| **Dispositivi Target Supportati** | AYN Odin 3 (`CQ8725S`), AYN Thor (`QCS8550`), Retroid Pocket 6. | **AYN Odin 2** (`SM8550` / `SM8550-AB` / `kalama`), AYN Odin 2 Portal + retrocompatibilità Thor/Odin 3. |
-| **Target FPS & Anti-Judder** | Array statici (`30, 60, 120` o `60, 90, 120`), 40/45 Hz potenzialmente asincroni. | **Dinamico via WindowManager**: divisori interi esatti del refresh rate ($60\text{ Hz} \rightarrow 30, 60$; $\ge 115\text{ Hz} \rightarrow 30, 40, 60, 120$). |
+| **Dispositivi & Isolamento Tuning** | AYN Odin 3 (`CQ8725S`), AYN Thor (`QCS8550`), Retroid Pocket 6. | **AYN Odin 2** (`SM8550` / `SM8550-AB` / `kalama`) + Portal (120 Hz). Flag `appliesOdin2Tuning` dedicato affinché Odin 3 e Thor/RP6 mantengano il comportamento nativo upstream. |
+| **Target FPS Unificati** | Liste statiche per SoC. | **Fonte unica `PerAppConfig.fpsTargetsFor(soc, panelMaxHz)`** basata su `supportedModes.maxOf { it.refreshRate }`: Odin 2 60 Hz $\rightarrow [30, 60]$; Odin 2 Portal 120 Hz $\rightarrow [30, 40, 60, 120]$; Odin 3 $\rightarrow [30, 60, 120]$; Thor/RP6 $\rightarrow [60, 90, 120]$. |
 | **Cadenza Decisionale AutoTDP** | Polling rate a 1000 ms con step alternato (~2000 ms). | **500 ms nominale**: risposte due volte più rapide con costanti di reprobe/decay ricalibrate per 500 ms. |
-| **Deadband Framerate** | Deadband fissa / generica. | **Deadband Proporzionale**: $\pm 1.0\text{ FPS}$ per target $\le 30$; $\pm 1.2\text{ FPS}$ per target $50/60\text{ FPS}$. |
-| **Anti-Spike & JIT Filter** | Nessun filtro specifico per cali isolati senza saturazione. | **Filtro Anti-Spike**: cali isolati $< 2$ cicli senza bottleneck hardware vengono ignorati (`Action.HOLD`). |
-| **Volatile Cap-Detection** | Assente. I carichi a 50 FPS (PAL) o 30 FPS causavano tentativi continui di salita a 60 FPS. | **Riconoscimento Automatico Saturation-Aware**: blocco volatile a 50 FPS o 30 FPS solo in assenza di saturazione GPU/CPU ($\ge 4$ tick a 500 ms) con re-probe periodico (`CAP_REPROBE_TICKS = 60`). |
-| **Fast Uncap & Gap Reset** | Assente. | **Sblocco Istantaneo**: ripristino immediato a 60 FPS se il frame rate supera $51.5\text{ FPS}$ (PAL $\rightarrow$ NTSC) o $31.5\text{ FPS}$ (30 $\rightarrow$ 60), oppure dopo gap di rendering prolungati (cambio ROM). |
-| **Gestione Core Cortex-X3** | Frequenza massima non limitata (fino a 3.19 GHz). | **Tetto esplicito a 2.016 GHz (`primeCeilingKHz`)**: governato dal toggle *Limit prime core*, visibile a `AutoTuneController` (~63%) e `PowerModel` con lock `chmod 444`. |
-| **Controllo GPU Adreno 740** | Nessun tetto intermedio su GPU non satura. | **Clamping a 76% (~520 MHz)** se `gpu_busy < 80%`, con lock `444` su `min_pwrlevel` / `max_pwrlevel`. |
-| **Tuning Memoria RAM Dinamico** | Assente. Parametri kernel zRAM/cache invariati. | **Adattivo per Taglio RAM (8 GB vs 12/16 GB)** con snapshot e ripristino esatto dei valori originali del kernel tramite `MemoryTuningCoordinator`. |
-| **I/O Sysfs & PServer Binder** | Nuova istanza `RootExec` e processo `sh` a ogni lettura `cat`. | **Fast-path di lettura diretta `File.readText()`** per nodi world-readable + caching del binder `RootExec` con verifica `isBinderAlive` e lock atomico su scrittura script. |
+| **Deadband & Anti-Spike Filter** | Deadband fissa / generica. | **Deadband Proporzionale** ($\pm 1.0\text{ FPS}$ per $\le 30$; $\pm 1.2\text{ FPS}$ per $50/60$) + filtro **Anti-Spike** ($< 2$ cicli senza saturazione). |
+| **Volatile Cap-Detection** | Assente. | **Frame-Budget Plausibility Lock**: blocco volatile a 30 FPS (`gpuBusy < 45%`, `coreBusy < 45%`) o 50 FPS PAL (`< 75%`) con **backoff esponenziale del re-probe** ($30\text{ s} \rightarrow 60\text{ s} \rightarrow 120\text{ s} \rightarrow 300\text{ s}$). |
+| **Fast Uncap & Gap Reset** | Assente. | **Sblocco Istantaneo** se $> 51.5\text{ FPS}$ / $> 31.5\text{ FPS}$, oppure su render gap prolungati (`clearEngineCap(reachedTarget = false)`). |
+| **Semantica Unificata Prime Boost Limit** | Toglie solo il top turbo bin in modalità manuale. | **`DeviceProfile.primeBoostLimitFreqKHz`**: su Odin 2 applica il tetto Cortex-X3 a **2.016 GHz** sia in Manuale (`TunerViewModel`) sia in AutoTDP (`primeCeilingKHz`); su Odin 3 / Thor / RP6 rimuove solo il turbo bin superiore. |
+| **Controllo GPU Adreno 740** | Nessun tetto intermedio su GPU non satura. | **Clamping a 76% (~520 MHz)** se `gpu_busy < 80%` (attivo solo con `odin2GpuClampEnabled`), con lock `444` su `min_pwrlevel` / `max_pwrlevel`. |
+| **Tuning Memoria RAM & Crash Recovery** | Assente. | **Adattivo per Taglio RAM (8 GB vs 12/16 GB)** su Odin 2 con snapshot persistito in DataStore (`saved_vm_swappiness`, `saved_vm_vfs_pressure`) e ripristino automatico anche dopo crash/force-stop. |
+| **I/O Sysfs & PServer Binder** | Nuova istanza `RootExec` e processo `sh` a ogni lettura `cat`. | **Fast-path di lettura diretta `File.readText()`** + caching del binder `RootExec` con verifica `isBinderAlive` e lock atomico rientrante su scrittura ed esecuzione script. |
 | **Telemetria Potenza HUD** | Stima derivata / teorica. | **Wattaggio Reale Istantaneo**: lettura diretta dal PMIC di batteria ($V \times I$). |
 
 ---
 
 ## 2. Dettaglio Tecnico dei Moduli Core
 
-### A. Display Target Arbiter (`DisplayController.kt`)
-Il display arbiter interroga l'istanza attiva di `WindowManager` per ottenere la frequenza di aggiornamento della modalità video corrente (`defaultDisplay.mode.refreshRate`):
-* **Pannelli ad Alto Refresh Rate ($\ge 115\text{ Hz}$, es. Odin 2 Portal a 120 Hz o display esterni)**:
-  Espone i target divisori esatti: `[30, 40, 60, 120]`.
-* **Pannelli Standard a 60 Hz (Odin 2 Base / Pro / Max)**:
-  Espone i target divisori esatti: `[30, 60]`.
-* **Prevenzione Frame Judder & Gestione PAL 50 FPS**:
-  I selettori non divisori di 60 Hz (40, 45, 50) sono esclusi dai target manuali su pannelli a 60 Hz per evitare cadenze VSync irregolari; i giochi PAL a 50 FPS vengono gestiti automaticamente selezionando il target 60 FPS grazie al rilevamento *Volatile Cap-Lock* di `AutoTuneController`.
+### A. Fonte Unica dei Target FPS (`PerAppConfig.fpsTargetsFor` & `DisplayController.kt`)
+`DisplayController.readRefreshRate` interroga `display.supportedModes.maxOfOrNull { it.refreshRate }`, rilevando il refresh rate **massimo fisico** del pannello (indipendentemente da eventuali cap `peak_refresh_rate` applicati a runtime da PULSE).
+La funzione `PerAppConfig.fpsTargetsFor(soc, panelMaxHz)` è l'unica fonte condivisa da `TunerViewModel`, `QuickAccessPanel` e `AutoTdpSessionCoordinator`:
+* **AYN Odin 2 Base / Pro / Max (60 Hz)**: `[30, 60]` (i titoli PAL a 50 FPS sono gestiti automaticamente dal cap-lock sotto target 60 FPS).
+* **AYN Odin 2 Portal ($\ge 115\text{ Hz}$)**: `[30, 40, 60, 120]`.
+* **AYN Odin 3 (`CQ8725S`)**: `[30, 60, 120]`.
+* **AYN Thor / Retroid Pocket 6 (`QCS8550`)**: `[60, 90, 120]`.
 
-### B. Motore AutoTDP con Cap-Detection Volatile (`AutoTuneController.kt`)
+### B. Motore AutoTDP con Frame-Budget Cap-Detection (`AutoTuneController.kt`)
 Il controller ad anello chiuso opera su finestre di campionamento da 500 ms:
 1. **Deadband Proporzionale & Anti-Spike**:
    * Deadband calibrata: $\pm 1.0\text{ FPS}$ per target $\le 30\text{ FPS}$; $\pm 1.2\text{ FPS}$ per target $50\text{ FPS}$ e $60\text{ FPS}$.
-   * Cali isolati inferiori a 2 cicli consecutivi in assenza di saturazione hardware (`Bottleneck.NONE`) vengono mantenuti in `Action.HOLD` per assorbire compilazioni runtime di shader o picchi JIT.
-2. **Identificazione e Blocco del Cap (Saturation-Aware Engine Cap Lock)**:
-   * Con target configurato a 60 FPS, se il frame rate si attesta costantemente tra **49.6 e 50.4 FPS** per almeno 2 secondi ($\ge 4$ cicli a 500 ms) **in assenza di saturazione hardware** (`rawBottleneck == Bottleneck.NONE` e `gpuBusy < 80%`), il sistema aggancia un target effettivo interno di **50 FPS (PAL)**.
-   * La stessa identificazione si applica a motori con cap a **30 FPS** ($29.5 - 30.4\text{ FPS}$), evitando falsi positivi quando un gioco scende a 30 FPS per via del VSync double-buffered sotto carico GPU/CPU.
-3. **Sblocco Istantaneo (Fast Uncap), Re-probe Periodico e Gap Reset**:
-   * Se il frame rate supera **51.5 FPS** o **31.5 FPS**, il blocco viene rimosso immediatamente.
-   * Ogni `CAP_REPROBE_TICKS = 60` (~30 s a 500 ms) o dopo una pausa di rendering prolungata (`SESSION_RESET_TICKS`, es. cambio ROM da PAL a NTSC dentro lo stesso emulatore), `clearEngineCap()` riallinea il target a 60 FPS per verificare se il cap è ancora presente.
-4. **Isolamento Totale della Persistenza**:
-   * Lo stato volatile `engineCapDetected` risiede solo in RAM e viene azzerato ad ogni cambio app tramite `resetSessionState()`.
+   * Cali isolati inferiori a 2 cicli consecutivi in assenza di saturazione hardware (`Bottleneck.NONE`) vengono mantenuti in `Action.HOLD`.
+2. **Soglie di Plausibilità dal Budget per Frame (VSync Guard)**:
+   * Un frame a 60 FPS richiede $\le 16.7\text{ ms}$. In un calo a 30 FPS causato da VSync double-buffered (frame da $33.3\text{ ms}$), una GPU occupata al 60% sta impiegando $\sim 20\text{ ms}$ a frame e non può fisicamente raggiungere 60 FPS.
+   * Il controller blocca il cap a **30 FPS** solo se `rawBottleneck == Bottleneck.NONE && gpuBusy < 45% && coreBusy < 45%`, e a **50 FPS (PAL)** solo se `gpuBusy < 75% && coreBusy < 75%`.
+3. **Backoff Esponenziale del Re-probe & Reset su Render Gap**:
+   * Per evitare oscillazioni inutili ogni 30 s durante sessioni PAL prolungate, l'intervallo di re-probe raddoppia a ogni conferma sullo stesso contenuto: $30\text{ s} \rightarrow 60\text{ s} \rightarrow 120\text{ s} \rightarrow \text{max } 300\text{ s}$ (`CAP_REPROBE_MAX_TICKS = 600`).
+   * Sblocco immediato (*Fast Uncap*) se il frame rate supera **51.5 FPS** o **31.5 FPS**, oppure dopo un render gap prolungato (`clearEngineCap(reachedTarget = false, resetBackoff = true)`), garantendo risposta immediata dopo i caricamenti.
 
-### C. Mappatura Hardware SM8550 & Gestione Termica (`PerformanceCommandBuilder.kt`)
-Lo Snapdragon 8 Gen 2 (`SM8550-AB`) presenta 4 cluster CPU:
-* `policy0`: 3x Cortex-A510 (Little, fino a 2.016 GHz)
-* `policy3`: 2x Cortex-A710 (Mid-Efficiency, fino a 2.803 GHz)
-* `policy5`: 2x Cortex-A715 (Mid-Performance, fino a 2.803 GHz)
-* `policy7`: 1x Cortex-X3 (Prime, fino a 3.187 GHz)
+### C. Gestione Unificata Cortex-X3 e Adreno 740 (`DeviceProfiles.kt`, `AutoTuneController.kt`)
+Lo Snapdragon 8 Gen 2 (`SM8550-AB`) dell'Odin 2 presenta 4 cluster CPU (`policy0` 3x A510, `policy3` 2x A710, `policy5` 2x A715, `policy7` 1x Cortex-X3 fino a 3.187 GHz):
+* **Semantica Unificata di *Limit prime core* (`DeviceProfile.primeBoostLimitFreqKHz`)**:
+  * Su **AYN Odin 2** (`primeEfficiencyCeilingKHz = 2_016_000`), attivare *Limit prime core* imposta il tetto del Cortex-X3 a **2.016 GHz** (~63% del max) **sia** nel profilo manuale Custom (`TunerViewModel`) **sia** in AutoTDP (`autoTune.primeCeilingKHz`), evitando che `AutoTuneController` o `PowerModel` eseguano step fantasma sopra il tetto.
+  * Su **AYN Odin 3, Thor e RP6** (`primeEfficiencyCeilingKHz = null`), lo stesso toggle mantiene la semantica *no-turbo* (penultimo OPP disponibile) sia in Manuale sia in AutoTDP.
+* **Isolamento `appliesOdin2Tuning` per GPU Adreno 740**:
+  * Il tetto del **76%** (`GPU_UNSATURATED_MAX_PERCENT`, ~520 MHz su Adreno 740) quando `gpu_busy < 80%` è governato da `odin2GpuClampEnabled = AutoTuneController.appliesOdin2Tuning(soc)` (attivo esclusivamente su Odin 2).
 
-#### Prevenzione del Voltage Wall sul Cortex-X3
-Sopra i 2.016 GHz, la curva tensione/frequenza del core Cortex-X3 subisce un'impennata esponenziale (*voltage wall*).
-* Quando il toggle **Limit prime core** (`primeCoreBoostLimited`) è attivo su Odin 2, `AutoTuneController.primeCeilingKHz` viene impostato a `2_016_000` kHz (~63% del max), impedendo step fantasma oltre il tetto fisico e mantenendo accurato l'apprendimento di `PowerModel`.
-* Nel profilo manuale, `PerformanceCommandBuilder` rispetta fedelmente le frequenze del tier/profilo scelto (es. 2.80 GHz su Balanced o 3.19 GHz su Max) applicando il tetto a 2.016 GHz quando `limitPrimeBoost = true`.
-
-#### Controllo GPU Adreno 740
-* I nodi `/sys/class/kgsl/kgsl-3d0/min_pwrlevel` e `max_pwrlevel` vengono impostati e bloccati in sola lettura (`chmod 444`).
-* In `AutoTuneController`, lo scaling oltre il **76%** (`GPU_UNSATURATED_MAX_PERCENT`, ~520 MHz su Adreno 740) è inibito finché l'impegno effettivo della GPU (`gpu_busy_percentage`) rimane inferiore all'80%.
-
-### D. Tuning Memoria RAM Differenziato (`MemoryTuner.kt` & `MemoryTuningCoordinator.kt`)
-All'aggancio di emulatori ad alto consumo di memoria su hardware Odin, `MemoryTuningCoordinator` rileva la RAM fisica da `/proc/meminfo`, salva una snapshot dei valori correnti di `/proc/sys/vm/swappiness` e `/proc/sys/vm/vfs_cache_pressure` e applica profili mirati:
-
-#### 1. Modello 8 GB (Base)
-```bash
-echo 50 > /proc/sys/vm/vfs_cache_pressure
-echo 1 > /proc/sys/vm/compact_memory
-```
-* **Scopo**: Mantiene `swappiness` al valore stock per evitare overhead CPU di compressione zRAM su SM8550, riduce la pressione di reclaim sulla cache VFS per trattenere shader/texture in page cache e compatta la RAM fisica per i driver Vulkan (Turnip) senza svuotare la page cache attiva.
-
-#### 2. Modelli 12 GB e 16 GB (Pro / Max)
-```bash
-echo 10 > /proc/sys/vm/swappiness
-```
-* **Scopo**: Riduce al minimo lo swap su zRAM sfruttando l'ampia disponibilità di RAM fisica.
-
-#### 3. Ripristino Esatto all'Uscita
-All'uscita dall'emulatore o alla chiusura del servizio, `restoreMemoryTuning()` ripristina esattamente i valori originali del kernel letti prima della sessione.
-
-#### 4. CPU Floor per Emulatori Complessi
-Per emulatori sensibili alla latenza dei thread audio e JIT (NetherSX2, AetherSX2, Winlator), `MemoryTuningCoordinator` imposta un floor minimo della frequenza CPU al 40%, azzerato automaticamente all'uscita dall'emulatore.
+### D. Tuning Memoria RAM con Crash-Recovery (`MemoryTuner.kt` & `MemoryTuningCoordinator.kt`)
+Attivo esclusivamente su hardware Odin 2 (`appliesOdin2Tuning`), `MemoryTuningCoordinator` rileva la RAM fisica da `/proc/meminfo`, salva in `SettingsStorage` (`DataStore`) i valori originali di `/proc/sys/vm/swappiness` e `/proc/sys/vm/vfs_cache_pressure` e applica profili mirati:
+* **Modello 8 GB (Base)**: `echo 50 > /proc/sys/vm/vfs_cache_pressure; echo 1 > /proc/sys/vm/compact_memory` (compatta le pagine per Turnip/Vulkan senza svuotare la page cache attiva e senza alzare `swappiness`).
+* **Modelli 12 GB e 16 GB (Pro / Max)**: `echo 10 > /proc/sys/vm/swappiness`.
+* **Ripristino Esatto & Crash Recovery**: all'uscita dall'emulatore (o al successivo avvio del servizio tramite `recoverIfNeeded()` se il processo viene terminato da OOM/force-stop), i parametri vengono ripristinati ai valori originali del kernel.
 
 ---
 
-### E. Telemetria Wattaggio Reale HUD & Ottimizzazione I/O (`OverlayStats.kt`, `RootSupport.kt`, `SystemTuning.kt`)
-* **Wattaggio Reale Istantaneo**:
-  $$\text{Wattaggio Reale} = \frac{|\text{current\_now}|}{1\,000\,000} \times \frac{\text{voltage\_now}}{1\,000\,000}$$
-* **Zero-IPC Direct Read & Binder Caching**:
-  * `SystemTuning.cat` e `PServerSysfsReader` tentano prima la lettura diretta in-process (`File(path).readText()`) e ricorrono a `PServer` solo come fallback SELinux.
-  * `RootSupport` mantiene in cache l'istanza `RootExec` verificando `binder.isBinderAlive`, eliminando la riflessione ripetuta su `ServiceManager` ad ogni tick, e serializza in modo atomico scrittura ed esecuzione degli script sotto `pServerLock`.
-  * I log diagnostici (`AUTO_DEBUG`, `DEBUG_LOG`) sono vincolati a `BuildConfig.DEBUG`, azzerando l'I/O diagnostico nelle build Release.
+## 3. Architettura Modulare del Servizio e Suite di Test
+
+`ForegroundAppMonitorService` delega le responsabilità di dominio a coordinator dedicati e testati:
+* `AutoTdpSessionCoordinator`: ciclo di vita sessione AutoTDP, regolazione target/bias/primeCeiling, step a 500 ms e re-assert contro il demone OEM.
+* `FanSessionCoordinator`: gestione curva ventola custom PI/spline, auto-calibrazione e loop a 120 ms.
+* `MemoryTuningCoordinator`: tuning VM `/proc/sys/vm/*` con persistenza crash-safe e CPU floor al 40% per emulatori complessi.
+* `RgbCoordinator`: controllo LED joystick (Battery, Heat, Manual) e spegnimento a schermo spento.
+* `BrightnessVolumeController` & `GameplaySessionTracker`.
+
+Il progetto include **424 test unitari automatici (100% passati)**, zero errori Lint (`lintDebug`) e pipeline CI con supporto per firma APK Release (`ANDROID_KEYSTORE_BASE64`) e firma crittografica GPG (`SHA256SUMS.asc`).
 
 ---
 
-## 3. Suite di Test e Validazione Continua
-
-Il progetto include **417 test unitari automatici (100% passati)** con suite dedicate:
-* `AutoTuneCapDetectionTest`: verifica del lock a 50 e 30 FPS, guardia contro saturazione GPU in VSync double-buffered, sblocco fast-uncap, reset su render gap prolungato, re-probe periodico, tetto `primeCeilingKHz` e isolamento persistenza.
-* `DisplayControllerTest`: verifica dei divisori esatti `[30, 60]` su 60 Hz e `[30, 40, 60, 120]` su display $\ge 115\text{ Hz}$.
-* `MemoryTunerTest`: verifica del parsing `/proc/meminfo`, classificazione 8 GB vs 12/16 GB, `compact_memory`, snapshot/restore dei valori kernel originali e segment matching anti-falsi positivi.
-* `GameplaySessionTrackerTest`: verifica del tracciamento tempo di gioco, pause, riprese e cambi applicazione.
-* `PerformanceCommandBuilderOdin2Test`: verifica del tetto opzionale a 2.016 GHz su `policy7`, rispetto dei profili manuali (es. 2.80 GHz Balanced), risoluzione autorevole di `socModelProvider` e lock `444` dei power level GPU.
-* `MegabonkThorFixtureTest` & `MegabonkOdin3FixtureTest`: regression test su tracce logcat reali registrate su hardware fisico.
-
----
-
-## 4. Compilazione, Installazione e Verifica Integrità
-
-### Build da Terminale
-```bash
-# Esecuzione completa dei test unitari e lint
-./gradlew testDebugUnitTest lintDebug
-
-# Compilazione APK Debug e Release
-./gradlew assembleDebug assembleRelease
-```
-
-### Verifica Integrità e Firma GPG
-```bash
-# Verifica del checksum SHA-256
-sha256sum -c SHA256SUMS
-
-# Verifica della firma crittografica GPG
-gpg --verify SHA256SUMS.asc SHA256SUMS
-```
-
----
-
-## 5. Licenza e Attribuzioni
+## 4. Licenza e Attribuzioni
 
 Questo software è distribuito sotto licenza **GNU General Public License v2.0 (GPL-2.0)**.
 Basato sul progetto originale [PULSE](https://github.com/keiretrogaming/pulse) di Kei Retro Gaming, che ringraziamo per l'eccellente architettura no-root di partenza.

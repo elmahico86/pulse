@@ -1,6 +1,7 @@
 package com.kei.pulse.root
 
 import com.kei.pulse.model.CpuPolicyInfo
+import com.kei.pulse.model.DeviceProfiles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -52,7 +53,7 @@ class PerformanceCommandBuilderOdin2Test {
             selectableMaxFreq = 3_187_200,
             observedMaxFreq = 3_187_200,
             minFreq = 595_200,
-            supportedFrequencies = listOf(595_200, 2_016_000, 3_187_200),
+            supportedFrequencies = listOf(595_200, 2_016_000, 2_803_200, 3_187_200),
             cpuIds = listOf(7),
         ),
         CpuPolicyInfo(
@@ -69,35 +70,36 @@ class PerformanceCommandBuilderOdin2Test {
     )
 
     @Test
-    fun clampsCortexX3Policy7To2016000WhenLimitPrimeBoostEnabled() {
+    fun writesOdin2PrimeEfficiencyCeilingWhenPrimeBoostLimitResolvedFromDeviceProfile() {
+        val primePolicy = sm8550Policies.first { it.id == 7 }
+        val limitFreq = DeviceProfiles.ODIN2.primeBoostLimitFreqKHz(primePolicy)
+        assertEquals(PerformanceCommandBuilder.CORTEX_X3_MAX_FREQ_KHZ, limitFreq)
+
         val scriptLimited = builder.buildApplyScript(
             policies = sm8550Policies,
             selectedValues = mapOf(
                 0 to 2_016_000,
                 3 to 2_803_200,
                 5 to 2_803_200,
-                7 to 3_187_200, // requested max 3.19 GHz
+                7 to limitFreq,
             ),
             isReset = false,
-            limitPrimeBoost = true,
+            lowerMinPolicyIds = setOf(7),
         )
-        // Must clamp policy7 to 2016000
+        assertTrue(scriptLimited.contains("echo 595200 > /sys/devices/system/cpu/cpufreq/policy7/scaling_min_freq"))
         assertTrue(scriptLimited.contains("echo 2016000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
-        assertFalse("Must not allow 3187200 on policy7", scriptLimited.contains("echo 3187200 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
         assertTrue(scriptLimited.contains("chmod 444 /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
     }
 
     @Test
-    fun allowsExactPrimeBoostWhenNotLimited() {
+    fun writesExactRequestedFrequenciesForManualBalancedAndMaxTiers() {
         val scriptUnlocked = builder.buildApplyScript(
             policies = sm8550Policies,
             selectedValues = mapOf(
                 7 to 3_187_200,
             ),
             isReset = false,
-            limitPrimeBoost = false,
         )
-        // Must allow requested 3.187 GHz when prime boost is not limited
         assertTrue(scriptUnlocked.contains("echo 3187200 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
         assertFalse(scriptUnlocked.contains("echo 2016000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
 
@@ -108,38 +110,9 @@ class PerformanceCommandBuilderOdin2Test {
                 7 to 2_803_200,
             ),
             isReset = false,
-            limitPrimeBoost = false,
         )
         assertTrue(scriptBalanced.contains("echo 2803200 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
         assertFalse(scriptBalanced.contains("echo 2016000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
-    }
-
-    @Test
-    fun neverClampsNonSm8550DevicesEvenWithPolicy7() {
-        val nonSm8550Policies = listOf(
-            CpuPolicyInfo(
-                id = 7,
-                policyPath = "/sys/devices/system/cpu/cpufreq/policy7",
-                scalingMaxPath = "/sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq",
-                currentMaxFreq = 3_000_000,
-                selectableMaxFreq = 3_000_000,
-                observedMaxFreq = 3_000_000,
-                minFreq = 500_000,
-                supportedFrequencies = listOf(500_000, 3_000_000),
-            ),
-        )
-        val script = builder.buildApplyScript(
-            policies = nonSm8550Policies,
-            selectedValues = mapOf(7 to 3_000_000),
-            isReset = false,
-            limitPrimeBoost = true,
-        )
-        assertTrue("Non-SM8550 devices must not be clamped", script.contains("echo 3000000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
-        assertFalse(script.contains("echo 2016000 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))
-
-        // Authoritative socModelProvider for a different SoC overrides topology fallback
-        val otherSocBuilder = PerformanceCommandBuilder(socModelProvider = { "CQ8725S" })
-        assertFalse(otherSocBuilder.isSm8550(sm8550Policies))
     }
 
     @Test
@@ -150,7 +123,6 @@ class PerformanceCommandBuilderOdin2Test {
                 7 to 3_187_200,
             ),
             isReset = true,
-            limitPrimeBoost = true,
         )
         // Reset must restore full frequency and 644 permissions
         assertTrue(script.contains("echo 3187200 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"))

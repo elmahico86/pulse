@@ -1,6 +1,7 @@
 package com.kei.pulse.model
 
 import com.kei.pulse.data.FanController
+import com.kei.pulse.root.PerformanceCommandBuilder
 
 /**
  * Per-device hardware invariants as DATA — the single source for facts that used to live as scattered
@@ -30,7 +31,31 @@ data class DeviceProfile(
     val fpsTargetOptions: List<Int>,
     /** Odin-tuned watt cap + prime-walled settle apply (tight ~13–14 W chassis, vendor-floored prime). */
     val appliesOdinPowerTuning: Boolean,
-)
+    /** True only for AYN Odin 2 (`SM8550` / `kalama`) fork-specific hardware tuning (GPU 76% unsaturated cap, VM memory tuning). */
+    val appliesOdin2Tuning: Boolean = false,
+    /**
+     * Optional efficiency ceiling (kHz) for the prime cluster when "Prime boost limit" is enabled
+     * (2.016 GHz on Odin 2's Cortex-X3; null on other devices, which drop only the top turbo OPP).
+     */
+    val primeEfficiencyCeilingKHz: Int? = null,
+) {
+    /**
+     * Resolves the frequency ceiling (kHz) for [prime] when "Prime boost limit" is enabled, used identically
+     * by both manual mode (`TunerViewModel`) and AutoTDP (`ForegroundAppMonitorService`):
+     * - If [primeEfficiencyCeilingKHz] is defined (Odin 2), snaps to the highest supported OPP <= ceiling.
+     * - Otherwise (Odin 3, Thor, RP6), drops the top turbo bin (second-highest OPP).
+     */
+    fun primeBoostLimitFreqKHz(prime: CpuPolicyInfo): Int {
+        val freqs = prime.supportedFrequencies
+        if (freqs.isEmpty()) return primeEfficiencyCeilingKHz ?: prime.selectableMaxFreq
+        val ceiling = primeEfficiencyCeilingKHz
+        return if (ceiling != null) {
+            freqs.filter { it <= ceiling }.maxOrNull() ?: freqs.first()
+        } else {
+            freqs.getOrNull(freqs.size - 2) ?: freqs.last()
+        }
+    }
+}
 
 object DeviceProfiles {
 
@@ -42,9 +67,11 @@ object DeviceProfiles {
         honorsGameModeFpsCap = true,
         fpsTargetOptions = listOf(30, 60, 120),
         appliesOdinPowerTuning = true,
+        appliesOdin2Tuning = false,
+        primeEfficiencyCeilingKHz = null,
     )
 
-    /** AYN Odin 2 — Snapdragon 8 Gen 2 (`SM8550` / `SM8550-AB` / `kalama`), Adreno 740, 60 Hz panel (30/60 exact divisors; PAL 50 handled via AutoTDP cap-lock). */
+    /** AYN Odin 2 — Snapdragon 8 Gen 2 (`SM8550` / `SM8550-AB` / `kalama`), Adreno 740, 60 Hz panel (30/60 exact divisors; 120 Hz Portal gets 30/40/60/120). */
     val ODIN2 = DeviceProfile(
         name = "AYN Odin 2 (SD 8 Gen 2)",
         fanReleaseMode = FanController.SMART,
@@ -52,6 +79,8 @@ object DeviceProfiles {
         honorsGameModeFpsCap = false,
         fpsTargetOptions = listOf(30, 60),
         appliesOdinPowerTuning = true,
+        appliesOdin2Tuning = true,
+        primeEfficiencyCeilingKHz = PerformanceCommandBuilder.CORTEX_X3_MAX_FREQ_KHZ,
     )
 
     /** AYN Thor + Retroid Pocket 6 — SD 8 Gen 2 (`QCS8550`), Adreno 740, panels do 90 Hz via refresh. */
@@ -62,6 +91,8 @@ object DeviceProfiles {
         honorsGameModeFpsCap = false,
         fpsTargetOptions = listOf(60, 90, 120),
         appliesOdinPowerTuning = false,
+        appliesOdin2Tuning = false,
+        primeEfficiencyCeilingKHz = null,
     )
 
     /** Unknown hardware: conservative — Smart release, no watt cap/settle, refresh-path fps targets. */
@@ -72,6 +103,8 @@ object DeviceProfiles {
         honorsGameModeFpsCap = false,
         fpsTargetOptions = listOf(60, 90, 120),
         appliesOdinPowerTuning = false,
+        appliesOdin2Tuning = false,
+        primeEfficiencyCeilingKHz = null,
     )
 
     /** Resolve by `ro.soc.model` (the gating key everywhere in PULSE); null/unknown ⇒ [UNKNOWN]. */

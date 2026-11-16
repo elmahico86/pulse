@@ -43,9 +43,7 @@ class AppContainer(context: Context) {
             ),
             bundledProfileProvider = bundledProfileProvider,
             profileStorage = ProfileStorage(appContext),
-            commandBuilder = PerformanceCommandBuilder(
-                socModelProvider = { bundledProfileProvider.currentSocModel() },
-            ),
+            commandBuilder = PerformanceCommandBuilder(),
             rootCommandRunner = RootCommandRunner(appContext),
             governorController = GovernorController(),
         )

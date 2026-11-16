@@ -32,7 +32,7 @@ import com.kei.pulse.root.RootSupport
  * Phase 1: manual color + the two "info LED" mappings — [batteryColor] (Game-Boy-Color style green→red as it
  * drains) and [heatColor] (blue→orange→dark-red as it heats). Reactive-audio is a later phase.
  */
-class RgbController(context: Context? = null) {
+open class RgbController(context: Context? = null) {
 
     // The user's TRUE pre-PULSE color + brightness, persisted so they survive a process death: captured the
     // first time PULSE writes over a NON-PULSE color, and [off] restores them even if THIS process never wrote
@@ -48,7 +48,7 @@ class RgbController(context: Context? = null) {
     @Volatile private var lastWriteMs: Long = 0L
 
     /** True only on hardware that exposes the vendor joystick-LED key — false (and inert) elsewhere. */
-    fun available(): Boolean {
+    open fun available(): Boolean {
         availableCached?.let { return it }
         val v = RootSupport.runRootCommand("settings get system $KEY_COLOR")?.trim()
         if (v.isNullOrEmpty()) {
@@ -97,7 +97,7 @@ class RgbController(context: Context? = null) {
     }
 
     /** Set BOTH joystick LEDs to (r,g,b) 0..255 — used by the automatic Battery/Heat modes (dim info-LED). */
-    fun setColor(r: Int, g: Int, b: Int) {
+    open fun setColor(r: Int, g: Int, b: Int) {
         if (!available()) return
         applyBrightness(AUTO_BRIGHTNESS)
         val hex = "#ff%02x%02x%02x".format(r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
@@ -108,7 +108,7 @@ class RgbController(context: Context? = null) {
      * Manual full control: each stick its own color (ARGB at full value) and brightness (0..1, baked in here).
      * Brightness scales the RGB linearly — equivalent to HSV value, since the hardware brightness is set to max.
      */
-    fun setManual(leftColor: Int, leftBrightness: Float, rightColor: Int, rightBrightness: Float) {
+    open fun setManual(leftColor: Int, leftBrightness: Float, rightColor: Int, rightBrightness: Float) {
         if (!available()) return
         applyBrightness(1.0f)
         writeColorPair("${scaledHex(leftColor, leftBrightness)},${scaledHex(rightColor, rightBrightness)}", "setManual")
@@ -129,7 +129,7 @@ class RgbController(context: Context? = null) {
     }
 
     /** Hand the LEDs back: restore the user's captured color + brightness (leaves the on/off toggle alone). */
-    fun off() {
+    open fun off() {
         if (!available()) return
         // If THIS process never captured (PULSE wrote the LED then died before [off]), pull the persisted true
         // original so we still hand the LEDs back instead of stranding them on PULSE's color.
