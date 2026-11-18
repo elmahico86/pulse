@@ -160,13 +160,14 @@ class FanSessionCoordinator(
             }
             is FanAction.SetVendorMode -> {
                 stopCustomFan(serviceScope = serviceScope)
-                if (action.mode != lastManagedFan) {
+                val isInitialTransition = action.mode != lastManagedFan
+                if (isInitialTransition) {
                     lastManagedFan = action.mode
                     fanOverrideNotified = false
                 }
-                Log.d("PulseFan", "fan_mode drifted, want=${action.mode} — re-applying")
+                Log.d("PulseFan", "fan_mode set/re-applied, want=${action.mode} initial=$isInitialTransition")
                 fanController.setMode(action.mode)
-                if (!fanOverrideNotified && isSwitchNoticesEnabled()) {
+                if (!isInitialTransition && !fanOverrideNotified && isSwitchNoticesEnabled()) {
                     fanOverrideNotified = true
                     showToast("PULSE · system Fan tile changed the fan — re-applied ${FanController.labelFor(action.mode)}")
                 }

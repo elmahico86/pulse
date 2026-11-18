@@ -557,6 +557,7 @@ class ForegroundAppMonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        com.kei.pulse.root.RootSupport.init(this)
         createNotificationChannel()
         com.kei.pulse.data.DisplayController.readRefreshRate(this)
         ServiceCompat.startForeground(
@@ -1412,14 +1413,32 @@ class ForegroundAppMonitorService : Service() {
     private suspend fun revertToStock() {
         if (autoTdpPackage != null) stopAutoTdp() // drop the Game-Mode fps cap + reopen the clocks
         clearBoundReassert() // Bug 9: release any held Custom/tier cap locks (incl. the prime scaling_min) to stock
+        memoryTuningCoordinator.onAppExit()
         // Uncap the CPU/GPU clocks to the stock profile (full freq + stock writability handed back to the HAL).
         container.repository.applyDisplayProfileById(ProfileStateResolver.STOCK_PROFILE_ID)
+        val policies = ensurePolicies()
+        if (policies.isNotEmpty()) {
+            com.kei.pulse.data.CpuFloorController().setFloor(policies, 0)
+            policies.firstOrNull { it.isGpu }?.let { gpu ->
+                com.kei.pulse.data.GpuFloorController().releaseToStock(
+                    kgslRoot = gpu.policyPath,
+                    fallbackSlowestLevel = gpu.supportedFrequencies.lastIndex.takeIf { it >= 0 },
+                )
+            }
+        }
         fanController.setMode(FanController.SMART) // Smart = the confirmed factory-default fan mode
         container.settingsStorage.persistManagedFanMode(null) // PULSE releases the fan — the system Fan tile owns it again
-        // Restore the durable settings that survive a reboot (fan handled above) to the user's pre-PULSE values.
-        container.perAppConfigStorage.restoreState.first()?.let { restore ->
-            restore.refreshRateHz?.let { refreshRateController.setRate(it) }
-            restore.governor?.let { governorController.setGovernorRaw(ensurePolicies(), it) }
+        // Restore the durable settings that survive a reboot (fan handled above) to the user's pre-PULSE values,
+        // or fall back to Balanced (walt/schedutil) when no pre-game snapshot exists so AAA/Max's performance
+        // governor never lingers after Master OFF.
+        val restore = container.perAppConfigStorage.restoreState.first()
+        restore?.refreshRateHz?.let { refreshRateController.setRate(it) }
+        val savedGov = restore?.governor
+        if (savedGov != null) {
+            governorController.setGovernorRaw(policies, savedGov)
+        } else {
+            GovernorController.OPTIONS.firstOrNull { it.label == "Balanced" }
+                ?.let { governorController.setGovernor(policies, it) }
         }
         container.perAppConfigStorage.persistRestoreState(null)
         boundPackage = null

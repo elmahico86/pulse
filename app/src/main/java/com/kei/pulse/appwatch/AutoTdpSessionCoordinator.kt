@@ -97,7 +97,7 @@ class AutoTdpSessionCoordinator(
         // when the SoC honors it AND the target evenly divides 120 — 30/40/60/120 cap cleanly. 90 can't be
         // frame-paced at 120 Hz (floors to 60), and the 8 Gen 2 (Thor/RP6) doesn't honor the cap at all; both
         // take the refresh-rate path (the panel rate IS the cap). The clock loop holds [target].
-        val maxRefresh = RefreshRateController.RATES.max()
+        val maxRefresh = RefreshRateController.supportedRates(DisplayController.cachedRefreshRate).max()
         if (PerAppConfig.useGameModeCap(soc, target, maxRefresh)) {
             refreshRateController.setRate(maxRefresh)
             val applied = FrameLimiter.setCap(pkg, target)

@@ -1378,7 +1378,7 @@ class AutoTuneController(
                 .map { it.trim() }
                 .filter { it.isNotEmpty() && !it.startsWith("#") }
                 .joinToString("; ")
-            if (cmd.isNotEmpty()) RootSupport.runRootCommand(cmd)
+            if (cmd.isNotEmpty()) RootSupport.runScript("autotune-apply.sh", script)
         }
 
         /** Offline (`online=false`) or online the given CPU cores via their `cpuN/online` node. */
@@ -1389,7 +1389,7 @@ class AutoTuneController(
                 val path = "/sys/devices/system/cpu/cpu$it/online"
                 "chmod 666 $path 2>/dev/null; echo $v > $path"
             }
-            RootSupport.runRootCommand(cmd)
+            RootSupport.runScript("autotune-cores.sh", cmd.replace("; ", "\n"))
         }
     }
 }

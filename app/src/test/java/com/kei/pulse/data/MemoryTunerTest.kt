@@ -80,6 +80,8 @@ class MemoryTunerTest {
         assertTrue(MemoryTuner.isHighMemoryEmulator("com.mobox"))
         assertTrue(MemoryTuner.isHighMemoryEmulator("com.termux"))
         assertTrue(MemoryTuner.isHighMemoryEmulator("com.eden.launcher"))
+        assertTrue(MemoryTuner.isHighMemoryEmulator("dev.eden.eden_emulator"))
+        assertTrue(MemoryTuner.isHighMemoryEmulator("org.azahar_emu.azahar"))
         assertTrue(MemoryTuner.isHighMemoryEmulator("org.yuzu.yuzu_emu"))
         assertTrue(MemoryTuner.isHighMemoryEmulator("org.suyu.suyu_emu"))
         assertTrue(MemoryTuner.isHighMemoryEmulator("org.sudachi.sudachi_emu"))

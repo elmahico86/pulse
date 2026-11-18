@@ -35,7 +35,9 @@ class CpuPolicyDetector(
         val policyName = policyPath.substringAfterLast('/')
         val id = policyName.removePrefix("policy").toIntOrNull() ?: return null
         val scalingMaxPath = "$policyPath/scaling_max_freq"
-        val rawSupported = parseFrequencies(readText("$policyPath/scaling_available_frequencies"))
+        val rawAvailable = parseFrequencies(readText("$policyPath/scaling_available_frequencies"))
+        val rawBoost = parseFrequencies(readText("$policyPath/scaling_boost_frequencies"))
+        val rawSupported = (rawAvailable + rawBoost).distinct().sorted()
         val cpuIds = parseCpuIds(readText("$policyPath/affected_cpus"))
             .ifEmpty { parseCpuIds(readText("$policyPath/related_cpus")) }
             .ifEmpty { listOf(id) }

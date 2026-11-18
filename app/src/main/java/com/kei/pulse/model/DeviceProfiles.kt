@@ -107,10 +107,10 @@ object DeviceProfiles {
         primeEfficiencyCeilingKHz = null,
     )
 
-    /** Resolve by `ro.soc.model` (the gating key everywhere in PULSE); null/unknown ⇒ [UNKNOWN]. */
+    /** Resolve by `ro.soc.model` (normalized by [com.kei.pulse.data.SocDetector]); null/unknown ⇒ [UNKNOWN]. */
     fun forSoc(socModel: String?): DeviceProfile = when (socModel?.trim()?.uppercase()) {
         "CQ8725S" -> ODIN3
-        "SM8550", "SM8550-AB", "KALAMA" -> ODIN2
+        "SM8550", "SM8550-AB", "KALAMA", "ODIN2" -> ODIN2
         "QCS8550" -> SD8GEN2
         else -> UNKNOWN
     }

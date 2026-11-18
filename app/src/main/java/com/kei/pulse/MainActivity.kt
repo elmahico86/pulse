@@ -81,6 +81,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.kei.pulse.root.RootSupport.init(this)
         com.kei.pulse.data.DisplayController.readRefreshRate(this)
         enableEdgeToEdge()
         maybeRequestQuickSettingsTileOnFirstRun()

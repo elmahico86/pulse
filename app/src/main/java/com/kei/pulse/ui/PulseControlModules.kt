@@ -613,7 +613,7 @@ fun ResolutionModule(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        val nativeLabel = native?.let { " · ${it.width}×${it.height}" } ?: ""
+        val nativeLabel = native?.let { " · ${maxOf(it.width, it.height)}×${minOf(it.width, it.height)}" } ?: ""
         PulseSectionLabel("RENDER SCALE$nativeLabel")
         Row(
             modifier = Modifier
@@ -623,7 +623,9 @@ fun ResolutionModule(
         ) {
             DisplayController.SCALES.forEach { pct ->
                 val sub = native?.let {
-                    if (pct >= 100) "native" else "${it.width * pct / 100}×${it.height * pct / 100}"
+                    val longEdge = maxOf(it.width, it.height)
+                    val shortEdge = minOf(it.width, it.height)
+                    if (pct >= 100) "native" else "${longEdge * pct / 100}×${shortEdge * pct / 100}"
                 }
                 PulseChip(
                     label = if (pct >= 100) "Native" else "$pct%",
@@ -799,13 +801,14 @@ fun GovernorModule(current: String?, onSelect: (GovernorOption) -> Unit, modifie
 /** Display refresh-rate selector (#8). */
 @Composable
 fun RefreshRateModule(current: Int?, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val rates = RefreshRateController.supportedRates()
     Column(modifier = modifier.fillMaxWidth()) {
         PulseSectionLabel("REFRESH RATE${current?.let { " · ${it}HZ" } ?: ""}")
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            RefreshRateController.RATES.forEach { hz ->
+            rates.forEach { hz ->
                 PulseChip(
                     label = "$hz Hz",
                     selected = current == hz,

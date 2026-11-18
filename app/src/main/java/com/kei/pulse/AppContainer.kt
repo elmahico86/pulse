@@ -13,9 +13,14 @@ import com.kei.pulse.data.SettingsStorage
 import com.kei.pulse.root.PerformanceCommandBuilder
 import com.kei.pulse.root.PServerSysfsReader
 import com.kei.pulse.root.RootCommandRunner
+import com.kei.pulse.root.RootSupport
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
+
+    init {
+        RootSupport.init(appContext)
+    }
 
     val settingsStorage: SettingsStorage by lazy {
         SettingsStorage(appContext)

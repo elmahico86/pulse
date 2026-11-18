@@ -222,6 +222,42 @@ class CpuPolicyDetectorTest {
         assertTrue(result.all { it.id == 1 })
     }
 
+    @Test
+    fun `merges scaling_boost_frequencies into supportedFrequencies on Odin 2 kalama kernel`() {
+        val fileSystem = FakeSysfsFileSystem(
+            directories = listOf(
+                "/sys/devices/system/cpu/cpufreq/policy3",
+                "/sys/devices/system/cpu/cpufreq/policy7",
+            ),
+            files = mapOf(
+                "/sys/devices/system/cpu/cpufreq/policy3/scaling_max_freq" to "2803200",
+                "/sys/devices/system/cpu/cpufreq/policy3/cpuinfo_max_freq" to "2803200",
+                "/sys/devices/system/cpu/cpufreq/policy3/scaling_min_freq" to "499200",
+                "/sys/devices/system/cpu/cpufreq/policy3/scaling_available_frequencies" to "499200 1555200 2400000 2707200",
+                "/sys/devices/system/cpu/cpufreq/policy3/scaling_boost_frequencies" to "2803200 ",
+                "/sys/devices/system/cpu/cpufreq/policy3/affected_cpus" to "3 4 5 6",
+                "/sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq" to "3187200",
+                "/sys/devices/system/cpu/cpufreq/policy7/cpuinfo_max_freq" to "3187200",
+                "/sys/devices/system/cpu/cpufreq/policy7/scaling_min_freq" to "595200",
+                "/sys/devices/system/cpu/cpufreq/policy7/scaling_available_frequencies" to "595200 2016000 2784000 2956800",
+                "/sys/devices/system/cpu/cpufreq/policy7/scaling_boost_frequencies" to "3187200 ",
+                "/sys/devices/system/cpu/cpufreq/policy7/affected_cpus" to "7",
+            ),
+        )
+
+        val detector = CpuPolicyDetector(
+            fileSystem = fileSystem,
+            privilegedReader = FakePrivilegedSysfsReader(fileSystem.files),
+        )
+
+        val result = detector.detectPolicies()
+
+        assertEquals(2_803_200, result[0].selectableMaxFreq)
+        assertTrue(2_803_200 in result[0].supportedFrequencies)
+        assertEquals(3_187_200, result[1].selectableMaxFreq)
+        assertTrue(3_187_200 in result[1].supportedFrequencies)
+    }
+
     private class FakeSysfsFileSystem(
         private val directories: List<String>,
         val files: Map<String, String>,

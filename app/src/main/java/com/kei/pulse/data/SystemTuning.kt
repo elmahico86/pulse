@@ -53,11 +53,11 @@ class GovernorController {
     fun setGovernorRaw(policies: List<CpuPolicyInfo>, governor: String): Boolean {
         val cpu = policies.filterNot { it.isGpu }
         if (cpu.isEmpty() || governor.isBlank()) return false
-        val cmd = cpu.joinToString("; ") { p ->
+        val script = cpu.joinToString("\n") { p ->
             val path = "${p.policyPath}/scaling_governor"
-            "chmod 666 $path; echo $governor > $path; chmod 644 $path"
+            "chmod 666 $path\necho $governor > $path\nchmod 644 $path"
         }
-        RootSupport.runRootCommand(cmd)
+        RootSupport.runScript("governor-apply.sh", script)
         return true
     }
 
@@ -68,11 +68,11 @@ class GovernorController {
         val avail = availableGovernors(cpu.first())
         val chosen = option.candidates.firstOrNull { c -> avail.any { it.equals(c, true) } }
             ?: option.candidates.first()
-        val cmd = cpu.joinToString("; ") { p ->
+        val script = cpu.joinToString("\n") { p ->
             val path = "${p.policyPath}/scaling_governor"
-            "chmod 666 $path; echo $chosen > $path; chmod 644 $path"
+            "chmod 666 $path\necho $chosen > $path\nchmod 644 $path"
         }
-        RootSupport.runRootCommand(cmd)
+        RootSupport.runScript("governor-apply.sh", script)
         return chosen
     }
 
@@ -109,6 +109,13 @@ class RefreshRateController {
 
     companion object {
         val RATES = listOf(60, 90, 120)
+
+        /**
+         * Returns only the refresh rates supported by the physical display panel (up to [maxPanelHz]).
+         * On fixed 60 Hz panels (such as AYN Odin 2), filters out 90 Hz and 120 Hz.
+         */
+        fun supportedRates(maxPanelHz: Float = DisplayController.cachedRefreshRate): List<Int> =
+            RATES.filter { it <= (maxPanelHz + 2f).toInt() }.ifEmpty { listOf(60) }
     }
 }
 
@@ -120,7 +127,10 @@ class RefreshRateController {
 class GpuFloorController {
     fun setFloorLevel(kgslRoot: String, floorLevel: Int): Boolean {
         val path = "$kgslRoot/min_pwrlevel"
-        RootSupport.runRootCommand("chmod 666 $path; echo $floorLevel > $path; chmod 444 $path")
+        RootSupport.runScript(
+            "gpu-floor.sh",
+            "chmod 666 $path\necho $floorLevel > $path\nchmod 444 $path",
+        )
         return true
     }
 
@@ -132,12 +142,35 @@ class GpuFloorController {
         val maxP = "$kgslRoot/max_pwrlevel"
         val minP = "$kgslRoot/min_pwrlevel"
         val level = RootSupport.runRootCommand("cat $maxP")?.trim()?.toIntOrNull() ?: return null
-        RootSupport.runRootCommand(
-            "chmod 666 $maxP; chmod 666 $minP; " +
-                "echo $level > $maxP; echo $level > $minP; " +
-                "chmod 444 $maxP; chmod 444 $minP",
+        RootSupport.runScript(
+            "gpu-lock.sh",
+            "chmod 666 $maxP\nchmod 666 $minP\n" +
+                "echo $level > $maxP\necho $level > $minP\n" +
+                "chmod 444 $maxP\nchmod 444 $minP",
         )
         return RootSupport.runRootCommand("cat $minP")?.trim()?.toIntOrNull()
+    }
+
+    /**
+     * Releases any GPU floor or lock back to stock writability (`644`) and restores `max_pwrlevel = 0`
+     * and `min_pwrlevel = default_pwrlevel` (or [fallbackSlowestLevel] when `default_pwrlevel` is unreadable).
+     */
+    fun releaseToStock(kgslRoot: String, fallbackSlowestLevel: Int? = null): Boolean {
+        val maxP = "$kgslRoot/max_pwrlevel"
+        val minP = "$kgslRoot/min_pwrlevel"
+        val defaultLevel = cat("$kgslRoot/default_pwrlevel")?.toIntOrNull() ?: fallbackSlowestLevel
+        val script = buildString {
+            appendLine("chmod 666 $maxP 2>/dev/null")
+            appendLine("chmod 666 $minP 2>/dev/null")
+            appendLine("echo 0 > $maxP")
+            if (defaultLevel != null) {
+                appendLine("echo $defaultLevel > $minP")
+            }
+            appendLine("chmod 644 $maxP 2>/dev/null")
+            appendLine("chmod 644 $minP 2>/dev/null")
+        }
+        RootSupport.runScript("gpu-release.sh", script)
+        return true
     }
 }
 
@@ -460,24 +493,24 @@ class CpuFloorController {
         if (cpu.isEmpty()) return false
         // Clearing the floor resets every cluster (incl. prime) to its lowest OPP — unchanged behaviour.
         if (percent <= 0) {
-            val cmd = cpu.joinToString("; ") { p ->
+            val script = cpu.joinToString("\n") { p ->
                 val path = "${p.policyPath}/scaling_min_freq"
-                "chmod 666 $path; echo ${p.minFreq} > $path; chmod 644 $path"
+                "chmod 666 $path\necho ${p.minFreq} > $path\nchmod 644 $path"
             }
-            RootSupport.runRootCommand(cmd)
+            RootSupport.runScript("cpu-floor.sh", script)
             return true
         }
         // Raise: skip the PRIME (its min is the cap apply's 444-locked node) and clamp the rest to <= cap.
-        val cmd = floorableClusters(cpu).joinToString("; ") { p ->
+        val script = floorableClusters(cpu).joinToString("\n") { p ->
             // Never raise this cluster's min above its current cap (scaling_max) — that would make the
             // kernel clamp the cap back up. Live-read the cap; fall back to the requested floor if absent.
             val cap = cat("${p.policyPath}/scaling_max_freq")?.toIntOrNull()
             val target = floorTargetFor(p, percent, cap)
             val path = "${p.policyPath}/scaling_min_freq"
-            "chmod 666 $path; echo $target > $path; chmod 644 $path"
+            "chmod 666 $path\necho $target > $path\nchmod 644 $path"
         }
-        if (cmd.isBlank()) return true // only a prime cluster exists (nothing safe to floor) — no-op success
-        RootSupport.runRootCommand(cmd)
+        if (script.isBlank()) return true // only a prime cluster exists (nothing safe to floor) — no-op success
+        RootSupport.runScript("cpu-floor.sh", script)
         return true
     }
 

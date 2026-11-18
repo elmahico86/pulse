@@ -414,7 +414,7 @@ private fun PerAppConfigDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         DialogChip("Default", refreshRate == null) { refreshRate = null }
-                        listOf(60, 90, 120).forEach { hz ->
+                        com.kei.pulse.data.RefreshRateController.supportedRates().forEach { hz ->
                             DialogChip("$hz Hz", refreshRate == hz) { refreshRate = hz }
                         }
                     }
